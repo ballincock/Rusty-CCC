@@ -105,7 +105,10 @@ pub fn load_store() -> Mutex<ThermoStore> {
 
 pub fn save_store(store: &ThermoStore) {
     if let Ok(json) = serde_json::to_string_pretty(store) {
-        let _ = fs::write(STORE_FILE, json);
+        let tmp = format!("{}.tmp", STORE_FILE);
+        if fs::write(&tmp, json).is_ok() {
+            let _ = fs::rename(&tmp, STORE_FILE);
+        }
     }
 }
 
