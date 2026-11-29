@@ -197,7 +197,12 @@ pub fn compute_drawer_drills(job: &JobRecord, handle_mm: f64) -> Vec<DrawerDrill
 }
 
 fn esc_csv(v: &str) -> String {
-    format!("\"{}\"", v.replace('"', "\"\""))
+    let safe = if v.starts_with(['=', '+', '-', '@']) {
+        format!("'{}", v)
+    } else {
+        v.to_string()
+    };
+    format!("\"{}\"", safe.replace('"', "\"\""))
 }
 
 pub fn build_jobs_csv(jobs: &[JobRecord], status_filter: &str) -> String {
