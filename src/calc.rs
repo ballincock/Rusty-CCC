@@ -1,0 +1,256 @@
+use crate::db::{InventoryItem, JobRecord, PieceRecord};
+use serde::Serialize;
+
+#[derive(Clone, Serialize)]
+pub struct SupportBox {
+    pub x: f64,
+    pub y: f64,
+    #[serde(rename = "femaleLen")]
+    pub female_len: f64,
+    #[serde(rename = "maleNom")]
+    pub male_nom: f64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct SupportVariant {
+    #[serde(rename = "fAlongH")]
+    pub f_along_h: bool,
+    pub boxes: Vec<SupportBox>,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct PieceComputed {
+    #[serde(flatten)]
+    pub piece: PieceRecord,
+    pub rem: i64,
+    pub sup_w: f64,
+    pub sup_h: f64,
+    pub variants: Vec<SupportVariant>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct DrawerDrillRow {
+    pub width: f64,
+    pub height: f64,
+    pub quantity: i64,
+    pub fits: bool,
+    pub edge_offset_x: String,
+    pub center_y: String,
+    pub hole_1: String,
+    pub hole_2: String,
+}
+
+pub fn round_half(v: f64) -> f64 {
+    ((v * 2.0).round() / 2.0).max(0.5)
+}
+
+pub fn sup_span(r: f64) -> f64 {
+    (((r - 0.5) * 2.0).round() / 2.0).max(6.0)
+}
+
+pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
+    let target = round_half(total);
+    let mut out = Vec::new();
+    fn bt(rem: f64, min_p: f64, max_p: f64, path: &mut Vec<f64>, out: &mut Vec<Vec<f64>>) {
+        if out.len() >= 12 {
+            return;
+        }
+        if rem.abs() < 1e-4 {
+            out.push(path.clone());
+            return;
+        }
+        let mut x = round_half(min_p);
+        while x <= max_p.min(rem) + 1e-4 {
+            path.push(x);
+            bt(round_half(rem - x), min_p, max_p, path, out);
+            path.pop();
+            x += 0.5;
+        }
+    }
+    let mut path = Vec::new();
+    bt(target, min_p, max_p, &mut path, &mut out);
+    if out.is_empty() {
+        out.push(vec![target]);
+    }
+    out
+}
+
+pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
+    let dirs = if target_h >= target_w { [true, false] } else { [false, true] };
+    let mut list = Vec::new();
+    for f_along_h in dirs {
+        let f_tot = if f_along_h { target_h } else { target_w };
+        let m_tot = if f_along_h { target_w } else { target_h };
+        let min_male = if m_tot >= 11.5 { 11.5 } else { 6.0 };
+        for f_arr in exact_splits(f_tot, 6.0, 30.5) {
+            for m_arr in exact_splits(m_tot, min_male, 23.5) {
+                if list.len() >= 20 {
+                    break;
+                }
+                let mut boxes = Vec::new();
+                if f_along_h {
+                    let mut cy = 0.0;
+                    for &fl in &f_arr {
+                        let mut cx = 0.0;
+                        for &mn in &m_arr {
+                            boxes.push(SupportBox { x: cx, y: cy, female_len: fl, male_nom: mn });
+                            cx = round_half(cx + mn);
+                        }
+                        cy = round_half(cy + fl);
+                    }
+                } else {
+                    let mut cy = 0.0;
+                    for &mn in &m_arr {
+                        let mut cx = 0.0;
+                        for &fl in &f_arr {
+                            boxes.push(SupportBox { x: cx, y: cy, female_len: fl, male_nom: mn });
+                            cx = round_half(cx + fl);
+                        }
+                        cy = round_half(cy + mn);
+                    }
+                }
+                let w = boxes
+                    .iter()
+                    .map(|b| b.x + if f_along_h { b.male_nom } else { b.female_len })
+                    .fold(0.0, f64::max);
+                let h = boxes
+                    .iter()
+                    .map(|b| b.y + if f_along_h { b.female_len } else { b.male_nom })
+                    .fold(0.0, f64::max);
+                list.push(SupportVariant { f_along_h, boxes, w, h });
+            }
+        }
+    }
+    list
+}
+
+pub fn enrich_piece(p: &PieceRecord) -> PieceComputed {
+    let vert_hamper = p.wood_grain && p.is_hamper && p.vertical_grain;
+    let sup_w = if vert_hamper { sup_span(p.width) } else { sup_span(p.height) };
+    let sup_h = if vert_hamper { sup_span(p.height) } else { sup_span(p.width) };
+    let variants = if p.is_slab { Vec::new() } else { generate_variants(sup_w, sup_h) };
+    PieceComputed {
+        piece: p.clone(),
+        rem: (p.quantity - p.completed_qty).max(0),
+        sup_w,
+        sup_h,
+        variants,
+    }
+}
+pub fn to_frac(dec: f64) -> String {
+    let w = dec.floor() as i64;
+    let f = ((dec - (w as f64)) * 16.0).round() as i64;
+    if f == 0 {
+        return format!("{}\"", w);
+    }
+    if f == 16 {
+        return format!("{}\"", w + 1);
+    }
+    fn gcd(a: i64, b: i64) -> i64 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let d = gcd(f, 16);
+    if w > 0 {
+        format!("{} {}/{}\"", w, f / d, 16 / d)
+    } else {
+        format!("{}/{}\"", f / d, 16 / d)
+    }
+}
+
+pub fn compute_drawer_drills(job: &JobRecord, handle_mm: f64) -> Vec<DrawerDrillRow> {
+    let sp = handle_mm / 25.4;
+    job.pieces
+        .iter()
+        .filter(|p| p.is_drawer)
+        .map(|d| {
+            let l = d.width.max(d.height);
+            let h = d.width.min(d.height);
+            if sp >= l {
+                DrawerDrillRow {
+                    width: l,
+                    height: h,
+                    quantity: d.quantity,
+                    fits: false,
+                    edge_offset_x: String::new(),
+                    center_y: String::new(),
+                    hole_1: String::new(),
+                    hole_2: String::new(),
+                }
+            } else {
+                let ox = (l - sp) / 2.0;
+                let cy = h / 2.0;
+                DrawerDrillRow {
+                    width: l,
+                    height: h,
+                    quantity: d.quantity,
+                    fits: true,
+                    edge_offset_x: to_frac(ox),
+                    center_y: to_frac(cy),
+                    hole_1: format!("{}, {}", to_frac(ox), to_frac(cy)),
+                    hole_2: format!("{}, {}", to_frac(l - ox), to_frac(cy)),
+                }
+            }
+        })
+        .collect()
+}
+
+fn esc_csv(v: &str) -> String {
+    format!("\"{}\"", v.replace('"', "\"\""))
+}
+
+pub fn build_jobs_csv(jobs: &[JobRecord], status_filter: &str) -> String {
+    let mut out = String::from("Job ID,Job Number,Job Name,Status,Install Date,Thermo Ready Date,Paintable MDF\n");
+    for j in jobs.iter().filter(|j| status_filter == "all" || j.status == status_filter) {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            j.id,
+            esc_csv(&j.job_number),
+            esc_csv(&j.job_name),
+            esc_csv(&j.status),
+            esc_csv(if j.installation_date.is_empty() { "N/A" } else { &j.installation_date }),
+            esc_csv(if j.thermofoil_ready_date.is_empty() { "N/A" } else { &j.thermofoil_ready_date }),
+            if j.paintable_mdf { "Yes" } else { "No" }
+        ));
+    }
+    out
+}
+
+pub fn build_inventory_csv(items: &[InventoryItem]) -> String {
+    let mut out = String::from("ID,Item Name,Category,Quantity,Unit,Min Alert Threshold,Low Stock,Notes\n");
+    for it in items {
+        let low = if it.quantity <= it.min_threshold { "YES" } else { "NO" };
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{}\n",
+            it.id,
+            esc_csv(&it.name),
+            esc_csv(&it.category),
+            it.quantity,
+            esc_csv(&it.unit),
+            it.min_threshold,
+            low,
+            esc_csv(&it.notes)
+        ));
+    }
+    out
+}
+
+pub fn build_hinge_csv(job: &JobRecord, handle_mm: f64) -> String {
+    let mut out = format!(
+        "DRAWER HANDLE DRILL REPORT - {} (#{}) - {}mm\nDrawer,Qty,Edge Offset X,Center Y,Hole 1,Hole 2\n",
+        job.job_name, job.job_number, handle_mm
+    );
+    for r in compute_drawer_drills(job, handle_mm).into_iter().filter(|r| r.fits) {
+        out.push_str(&format!(
+            "\"{}\"{} x {}\"{}\",{},{},{},{},{}\n",
+            r.width, "", r.height, "",
+            r.quantity,
+            esc_csv(&r.edge_offset_x),
+            esc_csv(&r.center_y),
+            esc_csv(&r.hole_1),
+            esc_csv(&r.hole_2)
+        ));
+    }
+    out
+}
