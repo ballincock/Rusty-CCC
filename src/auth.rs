@@ -51,10 +51,43 @@ pub struct CaptchaRecord {
     pub created_ms: u64,
 }
 
+#[derive(Clone, Default)]
+pub struct FailRecord {
+    pub count: u32,
+    pub locked_until_ms: u64,
+}
+
 #[derive(Default)]
 pub struct AuthState {
     pub sessions: HashMap<String, SessionRecord>,
     pub captchas: HashMap<String, CaptchaRecord>,
+    pub failures: HashMap<String, FailRecord>,
+}
+
+fn check_rate_limit(guard: &AuthState, key: &str) -> Result<(), String> {
+    let now = now_ms();
+    if let Some(rec) = guard.failures.get(key) {
+        if now < rec.locked_until_ms {
+            let secs = (rec.locked_until_ms - now).div_ceil(1000);
+            return Err(format!("Too many failed attempts. Try again in {}s.", secs));
+        }
+    }
+    Ok(())
+}
+
+fn record_failure(guard: &mut AuthState, key: &str) {
+    let now = now_ms();
+    let rec = guard.failures.entry(key.to_string()).or_default();
+    rec.count += 1;
+    if rec.count >= 10 {
+        rec.locked_until_ms = now + 300_000; 
+    } else if rec.count >= 5 {
+        rec.locked_until_ms = now + 60_000; 
+    }
+}
+
+fn clear_failures(guard: &mut AuthState, key: &str) {
+    guard.failures.remove(key);
 }
 
 #[derive(Serialize)]
@@ -202,23 +235,41 @@ pub fn login_user(
     let cid = form.get("captchaId").map(|s| s.as_str()).unwrap_or("");
     let cans = form.get("captchaAns").map(|s| s.as_str()).unwrap_or("");
 
+    let rate_key = format!("{}|{}", ip, user.to_ascii_lowercase());
     let mut auth = auth_mtx.lock().unwrap();
-    consume_captcha(&mut auth, cid, cans)?;
+    check_rate_limit(&auth, &rate_key)?;
+    check_rate_limit(&auth, ip)?;
+
+    if let Err(e) = consume_captcha(&mut auth, cid, cans) {
+        record_failure(&mut auth, ip);
+        return Err(e.into());
+    }
 
     let store = store_mtx.lock().unwrap();
-    let acct = store
+    let acct = match store
         .users
         .iter()
         .find(|u| u.username.eq_ignore_ascii_case(user))
-        .ok_or("Invalid username or passphrase/PIN.")?;
+    {
+        Some(a) => a,
+        None => {
+            record_failure(&mut auth, &rate_key);
+            record_failure(&mut auth, ip);
+            return Err("Invalid username or passphrase/PIN.".into());
+        }
+    };
 
     let check_hex = hash_secret(cred, &acct.salt_hex);
     let valid_pass = check_hex == acct.pass_hash_hex;
     let valid_pin = cred.len() == 5 && acct.pin_hash_hex.as_deref() == Some(check_hex.as_str());
     if !valid_pass && !valid_pin {
+        record_failure(&mut auth, &rate_key);
+        record_failure(&mut auth, ip);
         return Err("Invalid username or passphrase/PIN.".into());
     }
 
+    clear_failures(&mut auth, &rate_key);
+    clear_failures(&mut auth, ip);
     let uname = acct.username.clone();
     let tok = create_session(&mut auth, &uname, ip, ua);
     Ok((tok, uname))
