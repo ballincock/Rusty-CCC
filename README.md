@@ -5,6 +5,8 @@ winget install -e --id CaddyServer.Caddy --accept-package-agreements --accept-so
 
 >Start Instructions
 >
+> Stop-Process -Name thermo_rs -Force -ErrorAction SilentlyContinue
+>
 > caddy start --config C:\xampp\htdocs\thermo.rs\Caddyfile (change to directory on actual server)
 >
 > cargo build --release
