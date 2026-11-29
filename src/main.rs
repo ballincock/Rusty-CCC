@@ -10,7 +10,7 @@ use auth::{
 };
 use axum::{
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -19,6 +19,7 @@ use axum::{
     routing::{delete, get, post},
     Form, Router,
 };
+use std::net::SocketAddr;
 use calc::{
     build_hinge_csv, build_inventory_csv, build_jobs_csv, compute_drawer_drills, enrich_piece,
 };
@@ -133,6 +134,7 @@ async fn api_captcha(State(st): State<Arc<AppState>>) -> impl IntoResponse {
 
 async fn api_register(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> impl IntoResponse {
@@ -140,7 +142,7 @@ async fn api_register(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("Rust Desktop");
-    match register_user(&st.store, &st.auth, "127.0.0.1", ua, &form) {
+    match register_user(&st.store, &st.auth, &addr.ip().to_string(), ua, &form) {
         Ok((tok, uname)) => {
             broadcast_event(&st.tx, "presence", None);
             let cookie = format!(
@@ -160,6 +162,7 @@ async fn api_register(
 
 async fn api_login(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> impl IntoResponse {
@@ -167,7 +170,7 @@ async fn api_login(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("Rust Desktop");
-    match login_user(&st.store, &st.auth, "127.0.0.1", ua, &form) {
+    match login_user(&st.store, &st.auth, &addr.ip().to_string(), ua, &form) {
         Ok((tok, uname)) => {
             broadcast_event(&st.tx, "presence", None);
             let cookie = format!(
@@ -582,11 +585,14 @@ async fn api_table_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let _ = match require_user(&st, &headers, None) {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
+    let _ = match require_user(&st, &headers, None) { Ok(v) => v, Err(r) => return r };
+    if body.len() > 262_144 {
+        return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({ "error": "Table payload exceeds 256 KB limit." }))).into_response();
+    }
     if let Ok(raw) = String::from_utf8(body.to_vec()) {
+        if serde_json::from_str::<Value>(&raw).is_err() {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid JSON payload." }))).into_response();
+        }
         let mut store = st.store.lock().unwrap();
         store.live_table_json = raw;
         save_store(&store);
@@ -768,6 +774,13 @@ async fn api_chat_post(
         )
             .into_response();
     }
+    if msg.chars().count() > 1000 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Message exceeds 1,000 character limit." })),
+        )
+            .into_response();
+    }
     let rec = f.get("recipient").cloned().unwrap_or_else(|| "ALL".into());
     {
         let mut store = st.store.lock().unwrap();
@@ -781,6 +794,10 @@ async fn api_chat_post(
             created_at: Local::now().format("%I:%M %p").to_string(),
             seen_by: vec![me],
         });
+        if store.chat.len() > 500 {
+            let excess = store.chat.len() - 500;
+            store.chat.drain(0..excess);
+        }
         save_store(&store);
     }
     broadcast_event(&st.tx, "chat", None);
@@ -866,9 +883,13 @@ async fn run_axum_server() {
         .route("/api/chat/read", post(api_chat_read))
         .with_state(state);
 
-    if let Ok(listener) = tokio::net::TcpListener::bind("0.0.0.0:8080").await {
+    if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:8080").await {
         println!("Thermo.TS Rust Server running at http://127.0.0.1:8080");
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
     }
 }
 
