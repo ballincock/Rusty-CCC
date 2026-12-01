@@ -30,10 +30,13 @@ fn hex_to_bytes(hex: &str) -> Vec<u8> {
 }
 
 fn hash_secret(secret: &str, salt_hex: &str) -> String {
-  let salt = hex_to_bytes(salt_hex);
+  let mut salt = hex_to_bytes(salt_hex);
   let mut out = [0u8; 32];
   pbkdf2_hmac::<Sha256>(secret.as_bytes(), &salt, 100_000, &mut out);
-  out.iter().map(|b| format!("{:02x}", b)).collect()
+  let hex = out.iter().map(|b| format!("{:02x}", b)).collect();
+  crate::security::memory::scrub_secret_bytes(&mut out);
+  crate::security::memory::scrub_secret_bytes(&mut salt);
+  hex
 }
 
 fn ct_eq_hex(a: &str, b: &str) -> bool {
@@ -168,8 +171,14 @@ fn consume_captcha(
   if now_ms().saturating_sub(rec.created_ms) > 300_000 {
     return Err("Verification challenge expired. Click refresh and try again.");
   }
-  let ans: i32 = ans_str
-    .trim()
+  let clean_ans = ans_str.trim();
+  if clean_ans.is_empty()
+    || clean_ans.len() > 3
+    || !clean_ans.chars().all(|c| c.is_ascii_digit())
+  {
+    return Err("CAPTCHA answer must be digits only.");
+  }
+  let ans: i32 = clean_ans
     .parse()
     .map_err(|_| "Incorrect verification answer.")?;
   if ans != rec.answer {
@@ -267,7 +276,7 @@ pub fn register_user(
     pass_hash_hex,
     pin_hash_hex,
   });
-  save_store(&store);
+  save_store(&mut store);
 
   let tok = create_session(&mut auth, user, ip, ua);
   Ok((tok, user.to_string()))
