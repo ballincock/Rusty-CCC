@@ -1,0 +1,50 @@
+-> OLD auth.js VerifyAuthBoot
+
+async function verifyAuthBoot() {
+  const overlay = $('auth-overlay');
+  const wasLocked = !overlay.classList.contains('hidden');
+  if (!authToken) {
+    overlay.classList.remove('hidden');
+    $('chat-fab')?.classList.add('hidden');
+    return loadCaptcha();
+  }
+  try {
+    const res = await apiFetch('/api/auth/me', { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      $('active-operator').textContent = data.username || 'Operator';
+      overlay.classList.add('hidden');
+      $('chat-fab')?.classList.remove('hidden');
+      await loadProtectedApp();
+      if (wasLocked && window.bootWorkshop) await window.bootWorkshop();
+      else if (!$('sessions-box')?.classList.contains('hidden') && window.renderSessions) await window.renderSessions();
+      return;
+    }
+  } catch (_) {}
+  localStorage.removeItem('thermo_java_token');
+  authToken = '';
+  overlay.classList.remove('hidden');
+  $('chat-fab')?.classList.add('hidden');
+  await loadCaptcha();
+}
+
+                                      
+-> OLD auth.js check user validity every 10 seconds
+setInterval(() => { if (authToken) verifyAuthBoot(); }, 10000);                                    
+
+-> OLD db.rs harden_store_acl
+fn harden_store_acl(path: &str) {
+    #[cfg(windows)]
+    if let Ok(user) = std::env::var("USERNAME") {
+        let grant = format!("{}:(F)", user);
+        let _ = std::process::Command::new("icacls")
+            .args([path, "/inheritance:r", "/grant:r", &grant])
+            .creation_flags(0x08000000) 
+            .output();
+    }
+}
+
+-> OLD auth.rs SessionRecord derivitive 
+#[derive(Clone)]
+
+-> NEW auth.rs addition remove if causes problems
