@@ -4,10 +4,10 @@ use axum::http::StatusCode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
-  OperateFloor, // Create/edit jobs, run tables, log incidents, chat, adjust stock
-  DeleteRecords, // Delete jobs or inventory SKUs
-  ExportFullCsv, // Export full CSV reports
-  ManageUsers,  // Change operator roles & view full audit trail
+  OperateFloor, 
+  DeleteRecords, 
+  ExportFullCsv, 
+  ManageUsers,  
 }
 
 pub fn role_has_permission(role: UserRole, perm: Permission) -> bool {
