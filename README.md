@@ -1,5 +1,5 @@
 # Rusty-CCC
-A hybrid Desktop/Web application for CCC, written in Rust
+A hybrid Desktop/Web application for CCC, written in Rust & Javascript
 
 winget install -e --id CaddyServer.Caddy --accept-package-agreements --accept-source-agreements
 
