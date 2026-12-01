@@ -43,13 +43,20 @@ async function apiFetch(path, options = {}) {
 	const headers = {
 		...(options.headers || {})
 	};
-	if (typeof options.body === 'string' && !headers['Content-Type']) {
-		headers['Content-Type'] = 'application/x-www-form-urlencoded';
+	let body = options.body;
+	if (body && typeof body === 'object' && !(body instanceof FormData)) {
+		headers['Content-Type'] = 'application/json';
+		body = JSON.stringify(body);
+	} else if (typeof body === 'string' && !headers['Content-Type']) {
+		headers['Content-Type'] = body.trim().startsWith('{') ?
+			'application/json' :
+			'application/x-www-form-urlencoded';
 	}
 	if (authToken) headers['Authorization'] = 'Bearer ' + authToken;
 	try {
 		return await fetch(API_BASE + path, {
 			...options,
+			body,
 			headers,
 			signal: ctrl.signal
 		});
