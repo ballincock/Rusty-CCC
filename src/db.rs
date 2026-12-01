@@ -1,235 +1,349 @@
-use chrono::Local;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::fs;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::sync::Mutex;
+use std::{fs, sync::Mutex};
 
-const STORE_FILE: &str = "thermo_rs_data.json";
+#[derive(
+  Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRole {
+  #[default]
+  Operator,
+  Lead,
+  Admin,
+}
+
+#[derive(
+  Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+  #[default]
+  Active,
+  ReworkRequired,
+  Completed,
+  Archived,
+}
+
+impl JobStatus {
+  pub fn is_open(self) -> bool {
+    matches!(self, JobStatus::Active | JobStatus::ReworkRequired)
+  }
+
+  pub fn from_filter(s: &str) -> Self {
+    match s.trim().to_ascii_lowercase().as_str() {
+      "completed" => JobStatus::Completed,
+      "archived" => JobStatus::Archived,
+      "rework_required" => JobStatus::ReworkRequired,
+      _ => JobStatus::Active,
+    }
+  }
+}
+
+#[derive(
+  Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum IncidentKind {
+  #[default]
+  GoBack,
+  ServiceCall,
+}
+
+impl IncidentKind {
+  pub fn label(self) -> &'static str {
+    match self {
+      IncidentKind::GoBack => "Go Back",
+      IncidentKind::ServiceCall => "Service Call",
+    }
+  }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UserAccount {
-    pub id: i64,
-    pub username: String,
-    pub salt_hex: String,
-    pub pass_hash_hex: String,
-    pub pin_hash_hex: Option<String>,
+  pub id: i64,
+  pub username: String,
+  pub salt_hex: String,
+  pub pass_hash_hex: String,
+  pub pin_hash_hex: Option<String>,
+  pub recovery_code_hash: String,
+  pub created_at: String,
+  #[serde(default)]
+  pub role: UserRole,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PieceRecord {
-    pub id: i64,
-    pub width: f64,
-    pub height: f64,
-    pub quantity: i64,
-    pub completed_qty: i64,
-    pub color: String,
-    pub wood_grain: bool,
-    pub vertical_grain: bool,
-    pub is_drawer: bool,
-    pub is_slab: bool,
-    pub is_hamper: bool,
+  pub id: i64,
+  pub width: f64,
+  pub height: f64,
+  pub quantity: i64,
+  pub completed_qty: i64,
+  #[serde(default)]
+  pub color: String,
+  #[serde(default)]
+  pub part_type: String,
+  #[serde(default)]
+  pub wood_grain: bool,
+  #[serde(default)]
+  pub vertical_grain: bool,
+  #[serde(default)]
+  pub is_drawer: bool,
+  #[serde(default)]
+  pub is_slab: bool,
+  #[serde(default)]
+  pub is_hamper: bool,
+  #[serde(default)]
+  pub handle_position: String,
+  #[serde(default)]
+  pub lock_grain: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NoteRecord {
-    pub id: i64,
-    pub note_text: String,
-    pub created_at: String,
+  pub id: i64,
+  pub note_text: String,
+  pub created_at: String,
+  #[serde(default)]
+  pub author: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct JobRecord {
-    pub id: i64,
-    pub job_name: String,
-    pub job_number: String,
-    pub creation_date: String,
-    pub installation_date: String,
-    pub thermofoil_ready_date: String,
-    pub paintable_mdf: bool,
-    pub status: String,
-    pub pieces: Vec<PieceRecord>,
-    pub notes: Vec<NoteRecord>,
+  pub id: i64,
+  pub job_name: String,
+  pub job_number: String,
+  #[serde(default)]
+  pub creation_date: String,
+  #[serde(default)]
+  pub installation_date: String,
+  #[serde(default)]
+  pub thermofoil_ready_date: String,
+  #[serde(default)]
+  pub paintable_mdf: bool,
+  #[serde(default)]
+  pub color_verified: bool,
+  #[serde(default)]
+  pub status: JobStatus,
+  #[serde(default)]
+  pub pieces: Vec<PieceRecord>,
+  #[serde(default)]
+  pub notes: Vec<NoteRecord>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct InventoryItem {
-    pub id: i64,
-    pub name: String,
-    pub category: String,
-    pub quantity: f64,
-    pub unit: String,
-    pub min_threshold: f64,
-    pub notes: String,
+  pub id: i64,
+  pub name: String,
+  pub category: String,
+  pub quantity: f64,
+  pub unit: String,
+  pub min_threshold: f64,
+  #[serde(default)]
+  pub notes: String,
+  pub updated_at: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
-    pub id: i64,
-    pub username: String,
-    pub recipient: String,
-    pub message: String,
-    pub created_at: String,
-    pub seen_by: Vec<String>,
+  pub id: i64,
+  pub username: String,
+  pub recipient: String,
+  pub message: String,
+  pub created_at: String,
+  pub seen_by: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RunLogEntry {
-    pub id: i64,
-    pub job_id: i64,
-    pub job_number: String,
-    pub color: String,
-    pub pieces_count: i64,
-    pub sq_ft: f64,
-    pub tables_count: i64,
-    pub timestamp_ms: u64,
+  pub id: i64,
+  pub job_id: i64,
+  pub job_number: String,
+  pub color: String,
+  pub pieces_count: i64,
+  pub sq_ft: f64,
+  pub tables_count: i64,
+  pub timestamp_ms: u64,
+  #[serde(default)]
+  pub operator: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct IncidentLogEntry {
-    pub id: i64,
-    pub job_id: i64,
-    pub job_number: String,
-    pub job_name: String,
-    pub kind: String, // "go_back" | "service_call"
-    pub reason: String,
-    pub ccc_fault: bool,
-    pub created_at: String,
-    pub timestamp_ms: u64,
+  pub id: i64,
+  pub job_id: i64,
+  pub job_number: String,
+  pub job_name: String,
+  pub kind: IncidentKind,
+  pub reason: String,
+  pub ccc_fault: bool,
+  pub created_at: String,
+  pub timestamp_ms: u64,
+  #[serde(default)]
+  pub reported_by: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ThermoStore {
-    pub next_id: i64,
-    pub users: Vec<UserAccount>,
-    pub jobs: Vec<JobRecord>,
-    pub inventory: Vec<InventoryItem>,
-    pub chat: Vec<ChatMessage>,
-    pub live_table_json: String,
-    #[serde(default)]
-    pub run_logs: Vec<RunLogEntry>,
-    #[serde(default)]
-    pub incidents: Vec<IncidentLogEntry>,
+  pub next_id: i64,
+  pub users: Vec<UserAccount>,
+  pub jobs: Vec<JobRecord>,
+  pub inventory: Vec<InventoryItem>,
+  pub chat: Vec<ChatMessage>,
+  pub live_table_json: String,
+  #[serde(default)]
+  pub run_logs: Vec<RunLogEntry>,
+  #[serde(default)]
+  pub incidents: Vec<IncidentLogEntry>,
 }
 
 impl Default for ThermoStore {
-    fn default() -> Self {
-        Self {
-            next_id: 1,
-            users: Vec::new(),
-            jobs: Vec::new(),
-            inventory: Vec::new(),
-            chat: Vec::new(),
-            live_table_json: r#"{"tables":[],"lockedColor":null}"#.to_string(),
-            run_logs: Vec::new(),
-            incidents: Vec::new(),
-        }
+  fn default() -> Self {
+    Self {
+      next_id: 1,
+      users: Vec::new(),
+      jobs: Vec::new(),
+      inventory: Vec::new(),
+      chat: Vec::new(),
+      live_table_json: r#"{"tables":[],"lockedColor":null}"#.to_string(),
+      run_logs: Vec::new(),
+      incidents: Vec::new(),
     }
+  }
+}
+
+pub const SQLITE_DB_FILE: &str = "thermo_rs.db";
+const LEGACY_JSON_FILE: &str = "thermo_rs_data.json";
+
+fn open_wal_db() -> rusqlite::Result<rusqlite::Connection> {
+  let conn = rusqlite::Connection::open(SQLITE_DB_FILE)?;
+  conn.execute_batch(
+    "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = FULL;
+         PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS store_snapshot (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             payload_json TEXT NOT NULL,
+             updated_at_ms INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS jobs_index (
+             id INTEGER PRIMARY KEY,
+             job_number TEXT NOT NULL,
+             job_name TEXT NOT NULL,
+             status TEXT NOT NULL,
+             total_pcs INTEGER NOT NULL,
+             done_pcs INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS inventory_index (
+             id INTEGER PRIMARY KEY,
+             name TEXT NOT NULL,
+             category TEXT NOT NULL,
+             quantity REAL NOT NULL,
+             min_threshold REAL NOT NULL
+         );",
+  )?;
+  let _ = crate::security::audit::init_audit_table(&conn);
+  harden_store_acl(SQLITE_DB_FILE);
+  Ok(conn)
 }
 
 pub fn load_store() -> Mutex<ThermoStore> {
-    let store = fs::read_to_string(STORE_FILE)
-        .ok()
-        .and_then(|s| serde_json::from_str::<ThermoStore>(&s).ok())
-        .unwrap_or_default();
-    Mutex::new(store)
-}
-
-fn harden_store_acl(path: &str) {
-    #[cfg(windows)]
-    if let Ok(user) = std::env::var("USERNAME") {
-        let p = path.to_string();
-        std::thread::spawn(move || {
-            let grant = format!("{}:(F)", user);
-            let _ = std::process::Command::new("icacls")
-                .args([&p, "/inheritance:r", "/grant:r", &grant])
-                .creation_flags(0x08000000)
-                .output();
-        });
+  if let Ok(conn) = open_wal_db() {
+    if let Ok(json_str) = conn.query_row(
+      "SELECT payload_json FROM store_snapshot WHERE id = 1",
+      [],
+      |row| row.get::<_, String>(0),
+    ) {
+      if let Ok(parsed) = serde_json::from_str::<ThermoStore>(&json_str) {
+        return Mutex::new(parsed);
+      }
+      if let Ok(mut parsed) = serde_json::from_str::<ThermoStore>(&json_str) {
+        if !parsed.users.is_empty()
+          && !parsed.users.iter().any(|u| u.role == UserRole::Admin)
+        {
+          parsed.users[0].role = UserRole::Admin;
+          save_store(&mut parsed);
+        }
+        return Mutex::new(parsed);
+      }
     }
+  }
+
+  let mut migrated: ThermoStore = fs::read_to_string(LEGACY_JSON_FILE)
+    .ok()
+    .and_then(|s| serde_json::from_str(&s).ok())
+    .unwrap_or_default();
+  save_store(&mut migrated);
+  Mutex::new(migrated)
 }
 
 pub fn save_store(store: &mut ThermoStore) {
-    let _ = crate::security::memory::compact_thermo_store(store);
-    if let Ok(json) = serde_json::to_string_pretty(store) {
-        let tmp = format!("{}.tmp", STORE_FILE);
-        if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, STORE_FILE).is_ok() {
-            harden_store_acl(STORE_FILE);
-        }
-    }
+  let _ = crate::security::memory::compact_thermo_store(store);
+  let Ok(json_str) = serde_json::to_string(store) else {
+    return;
+  };
+  let Ok(mut conn) = open_wal_db() else { return };
+
+  let now = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .unwrap_or_default()
+    .as_millis() as i64;
+
+  let Ok(tx) = conn.transaction() else { return };
+  let _ = tx.execute(
+        "INSERT INTO store_snapshot (id, payload_json, updated_at_ms)
+         VALUES (1, ?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at_ms = excluded.updated_at_ms",
+        rusqlite::params![json_str, now],
+    );
+
+  let _ = tx.execute("DELETE FROM jobs_index", []);
+  for j in &store.jobs {
+    let total_pcs: i64 = j.pieces.iter().map(|p| p.quantity).sum();
+    let done_pcs: i64 = j.pieces.iter().map(|p| p.completed_qty).sum();
+    let st_str = format!("{:?}", j.status);
+    let _ = tx.execute(
+            "INSERT INTO jobs_index (id, job_number, job_name, status, total_pcs, done_pcs)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![j.id, j.job_number, j.job_name, st_str, total_pcs, done_pcs],
+        );
+  }
+
+  let _ = tx.execute("DELETE FROM inventory_index", []);
+  for it in &store.inventory {
+    let _ = tx.execute(
+            "INSERT INTO inventory_index (id, name, category, quantity, min_threshold)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![it.id, it.name, it.category, it.quantity, it.min_threshold],
+        );
+  }
+
+  let _ = tx.commit();
 }
 
-pub fn parse_pieces(raw: &str, paintable: bool, store: &mut ThermoStore) -> Vec<PieceRecord> {
-    let mut out = Vec::new();
-    for item in raw.split(';').filter(|s| !s.trim().is_empty()) {
-        let f: Vec<&str> = item.split('|').collect();
-        if f.len() >= 4 {
-            let w: f64 = f.first().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            let h: f64 = f.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            if w > 0.0 && h > 0.0 {
-                let id = store.next_id;
-                store.next_id += 1;
-                let raw_color = f.get(3).map(|v| v.trim()).unwrap_or("");
-                let color = if paintable {
-                    "Paintable".to_string()
-                } else if raw_color.is_empty() {
-                    "White".to_string()
-                } else {
-                    raw_color.to_string()
-                };
-                out.push(PieceRecord {
-                    id,
-                    width: w,
-                    height: h,
-                    quantity: f.get(2).and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).max(1),
-                    completed_qty: 0,
-                    color,
-                    wood_grain: f.get(4).map(|v| *v == "1").unwrap_or(false),
-                    vertical_grain: f.get(5).map(|v| *v == "1").unwrap_or(false),
-                    is_drawer: f.get(6).map(|v| *v == "1").unwrap_or(false),
-                    is_slab: f.get(7).map(|v| *v == "1").unwrap_or(false),
-                    is_hamper: f.get(8).map(|v| *v == "1").unwrap_or(false),
-                });
-            }
-        }
+pub fn harden_store_acl(path: &str) {
+  #[cfg(windows)]
+  {
+    if let Ok(user) = std::env::var("USERNAME") {
+      let clean_user: String = user
+        .chars()
+        .filter(|c| {
+          c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.'
+        })
+        .collect();
+      if !clean_user.is_empty() {
+        let grant = format!("{}:F", clean_user);
+        let _ = std::process::Command::new("icacls")
+          .args([path, "/inheritance:r", "/grant:r", &grant])
+          .creation_flags(0x08000000)
+          .output();
+      }
     }
-    out
-}
-
-pub fn save_job(store: &mut ThermoStore, edit_id: Option<i64>, form: &HashMap<String, String>) {
-    let name = form.get("job_name").cloned().unwrap_or_default();
-    let num = form.get("job_number").cloned().unwrap_or_default();
-    let inst = form.get("installation_date").cloned().unwrap_or_default();
-    let thermo = form.get("thermofoil_ready_date").cloned().unwrap_or_default();
-    let paint = form.get("paintable_mdf").map(|v| v == "1").unwrap_or(false);
-    let pieces_raw = form.get("pieces").cloned().unwrap_or_default();
-    let pieces = parse_pieces(&pieces_raw, paint, store);
-
-    if let Some(id) = edit_id {
-        if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
-            j.job_name = name;
-            j.job_number = num;
-            j.installation_date = inst;
-            j.thermofoil_ready_date = thermo;
-            j.paintable_mdf = paint;
-            j.pieces = pieces;
-        }
-    } else {
-        let id = store.next_id;
-        store.next_id += 1;
-        store.jobs.insert(0, JobRecord {
-            id,
-            job_name: name,
-            job_number: num,
-            creation_date: Local::now().format("%Y-%m-%d").to_string(),
-            installation_date: inst,
-            thermofoil_ready_date: thermo,
-            paintable_mdf: paint,
-            status: "active".to_string(),
-            pieces,
-            notes: Vec::new(),
-        });
-    }
-    save_store(store);
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+  }
 }
