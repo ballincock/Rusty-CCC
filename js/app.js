@@ -292,6 +292,22 @@ function exportJobsCsv() {
 	downloadServerCsv(`/api/export/jobs.csv?status=${encodeURIComponent(jobTab)}`, `thermo_jobs_${jobTab}.csv`);
 }
 
+async function loadTemplates() {
+	const res = await apiFetch('/api/jobs', {
+		cache: 'no-store'
+	});
+	if (res.ok) {
+		allJobs = await res.json();
+		if (tplJob) {
+			tplJob = allJobs.find(j => j.id === tplJob.id && j.status === 'active') || null;
+		}
+	}
+	renderTplJobs();
+	if (tplJob) await reloadTplJobPieces(tplJob.id);
+	else renderTplPieces();
+	await pullTableState();
+}
+
 function renderTplJobs() {
 	const box = $('tpl-jobs');
 	if (!box) return;
@@ -825,7 +841,7 @@ async function renderInventory() {
 }
 
 function openInvForm() {
-	$('inv-form-box')?.classList.toggle('hidden');
+	$('inv-form')?.classList.toggle('hidden');
 }
 
 async function saveInvItem() {
@@ -868,38 +884,41 @@ function connectSse() {
 	window.evtSource.onmessage = async e => {
 		const msg = JSON.parse(e.data || '{}');
 		if (msg.alert) showToast(msg.alert);
-		if (suppressSse) return;
+		if (msg.type === 'jobs') {
+			allJobs = await (await apiFetch('/api/jobs', {
+				cache: 'no-store'
+			})).json();
+			if (currentView === 'jobs') renderJobs();
+			if (currentView === 'templates') await loadTemplates();
+			if (currentView === 'hinge') renderHingeJobs();
+		}
+		if (msg.type === 'table' && currentView === 'templates') await pullTableState();
+		if (msg.type === 'inventory' && currentView === 'inventory') await renderInventory();
+		if (msg.type === 'chat') await renderChat(false);
 		if (msg.type === 'presence') await verifyAuthBoot();
-		else if (msg.type === 'jobs') {
-			allJobs = await (await apiFetch('/api/jobs')).json();
-			if (currentView === 'jobs') {
-				renderJobs();
-				if (selectedJob) loadJobDetail(selectedJob.id);
-			}
-			if (currentView === 'templates') {
-				tplPieces.clear();
-				renderTplJobs();
-				if (tplJob) await reloadTplJobPieces(tplJob.id);
-			}
-			if (currentView === 'hinge') {
-				renderHingeJobs();
-				if (hingeJob) await renderHingeCalc();
-			}
-		} else if (msg.type === 'table') await pullTableState();
-		else if (msg.type === 'inventory' && currentView === 'inventory') await renderInventory();
-		else if (msg.type === 'chat') await renderChat();
 	};
 }
 
-function nav(v) {
+async function nav(v) {
+	currentView = v;
 	['hub', 'jobs', 'templates', 'hinge', 'inventory', 'analytics'].forEach(id => {
 		const el = $('view-' + id);
 		if (el) el.classList.toggle('hidden', id !== v);
 	});
-	if (v === 'jobs') return loadJobs();
+	if (v === 'jobs') {
+		allJobs = await (await apiFetch('/api/jobs', {
+			cache: 'no-store'
+		})).json();
+		renderJobs();
+	}
 	if (v === 'templates') return loadTemplates();
-	if (v === 'hinge') return loadHingeJobs();
-	if (v === 'inventory') return loadInventory();
+	if (v === 'hinge') {
+		allJobs = await (await apiFetch('/api/jobs', {
+			cache: 'no-store'
+		})).json();
+		renderHingeJobs();
+	}
+	if (v === 'inventory') return renderInventory();
 	if (v === 'analytics') return loadAnalytics();
 }
 
@@ -948,6 +967,48 @@ function fmtDuration(secs) {
 	return h > 0 ? `${h}h ${m}m` : `${m}m ${secs % 60}s`;
 }
 
+const CHART_PALETTE = ['#e5c07b', '#7dd3fc', '#86efac', '#c4b5fd', '#fda4af', '#fcd34d', '#67e8f9', '#f9a8d4'];
+
+function buildDonutSvg(breakdown) {
+	if (!breakdown.length) {
+		return `<div style="width:170px;height:170px;border-radius:50%;border:14px solid #252936;display:flex;align-items:center;justify-content:center;color:#777;font-size:12px;">No Data</div>`;
+	}
+	const totalJobsSum = breakdown.reduce((acc, c) => acc + c.job_count, 0) || 1;
+	const r = 64,
+		cx = 85,
+		cy = 85,
+		circ = 2 * Math.PI * r;
+	let offset = 0;
+
+	const slices = breakdown.map((item, idx) => {
+		const frac = item.job_count / totalJobsSum;
+		const dash = frac * circ;
+		const col = CHART_PALETTE[idx % CHART_PALETTE.length];
+		const seg = `<circle r="${r}" cx="${cx}" cy="${cy}" fill="transparent" stroke="${col}" stroke-width="20"
+      stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}"
+      stroke-dashoffset="${(-offset).toFixed(2)}"
+      transform="rotate(-90 ${cx} ${cy})"
+      style="cursor:pointer;transition:opacity 0.15s;"
+      onmouseenter="$('donut-hover-lbl').textContent='${escHtml(item.color)}: ${item.job_pct}% of jobs (${item.job_count})'"
+      onmouseleave="$('donut-hover-lbl').textContent='Hover slice for %'">
+      <title>${escHtml(item.color)} — ${item.job_pct}% of jobs (${item.job_count} jobs, ${item.pieces_count} pcs)</title>
+    </circle>`;
+		offset += dash;
+		return seg;
+	}).join('');
+
+	return `
+    <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+      <svg width="170" height="170" viewBox="0 0 170 170">
+        <circle r="${r}" cx="${cx}" cy="${cy}" fill="transparent" stroke="#1e222d" stroke-width="20"></circle>
+        ${slices}
+        <text x="${cx}" y="${cy - 3}" text-anchor="middle" fill="#f3f4f6" font-size="16" font-weight="700">${breakdown.length}</text>
+        <text x="${cx}" y="${cy + 13}" text-anchor="middle" fill="#8b92a5" font-size="10">COLORS</text>
+      </svg>
+      <div id="donut-hover-lbl" style="font-size:11.5px;color:#7dd3fc;min-height:16px;text-align:center;">Hover slice for %</div>
+    </div>`;
+}
+
 async function loadAnalytics(period = currentAnalyticsPeriod) {
 	currentAnalyticsPeriod = period;
 	document.querySelectorAll('#analytics-tabs button').forEach(b => {
@@ -967,23 +1028,24 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
 	const d = payload.report || payload;
 	const t = payload.telemetry || {};
 	const thisSessionSecs = Math.floor((Date.now() - sessionStartMs) / 1000);
+	const breakdown = Array.isArray(d.color_breakdown) ? d.color_breakdown : [];
 
 	const metrics = [{
 			label: 'Jobs Ran',
 			val: d.jobs_ran,
-			sub: 'Unique jobs processed on table',
+			sub: `Out of ${d.total_all_time_jobs ?? 0} total shop jobs created`,
 			color: 'var(--gold)'
 		},
 		{
 			label: 'Tables Ran',
 			val: d.tables_ran,
-			sub: 'Full or partial 100" × 46" beds run',
+			sub: 'Full or partial 100" × 46" beds pressed',
 			color: 'var(--gold)'
 		},
 		{
 			label: 'Pieces Ran',
 			val: d.pieces_ran,
-			sub: 'Total individual MDF components pressed',
+			sub: 'Individual MDF components completed',
 			color: 'var(--green)'
 		},
 		{
@@ -999,63 +1061,96 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
 			color: '#7dd3fc'
 		},
 		{
-			label: 'Go Backs',
-			val: d.go_backs,
-			sub: `CCC Fault: ${d.go_backs_ccc}`,
+			label: 'Go Backs (All-Time Job Rate)',
+			val: `${d.go_backs} (${d.go_back_job_pct ?? 0}%)`,
+			sub: `${d.go_back_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.go_backs_ccc}`,
 			color: '#e5c07b'
 		},
 		{
-			label: 'Service Calls',
-			val: d.service_calls,
-			sub: `CCC Fault: ${d.service_calls_ccc}`,
+			label: 'Service Calls (All-Time Job Rate)',
+			val: `${d.service_calls} (${d.service_call_job_pct ?? 0}%)`,
+			sub: `${d.service_call_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.service_calls_ccc}`,
 			color: '#ff8fa3'
 		}
 	];
 
 	const listRows = metrics.map(m => `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #232734;">
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:11px 16px;border-bottom:1px solid #232734;">
       <div>
-        <div style="font-size:14px;font-weight:600;color:#f3f4f6;">${m.label}</div>
+        <div style="font-size:13.5px;font-weight:600;color:#f3f4f6;">${m.label}</div>
         <div style="font-size:11.5px;color:#8b92a5;margin-top:2px;">${m.sub}</div>
       </div>
-      <div style="font-size:18px;font-weight:700;color:${m.color};font-variant-numeric:tabular-nums;">${m.val}</div>
+      <div style="font-size:17px;font-weight:700;color:${m.color};font-variant-numeric:tabular-nums;">${m.val}</div>
     </div>`).join('');
 
-	const colorsHtml = d.colors_ran.length ?
-		d.colors_ran.map(c => `
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 14px;border-bottom:1px solid #202430;font-size:13px;">
-          <span>🎨 ${escHtml(c)}</span>
-          <span style="font-size:11px;color:#8b92a5;">Active in period</span>
-        </div>`).join('') :
+	const colorBarsHtml = breakdown.length ?
+		breakdown.map((c, idx) => {
+			const barCol = CHART_PALETTE[idx % CHART_PALETTE.length];
+			return `
+          <div style="padding:9px 14px;border-bottom:1px solid #202430;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;margin-bottom:4px;">
+              <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${barCol};margin-right:6px;"></span><strong>${escHtml(c.color)}</strong></span>
+              <span style="color:${barCol};font-weight:700;">${c.job_pct}% of jobs <span style="color:#8b92a5;font-weight:400;">(${c.job_count} jobs • ${c.pieces_count} pcs • ${c.sq_ft} sq ft)</span></span>
+            </div>
+            <div style="height:6px;background:#14171f;border-radius:4px;overflow:hidden;">
+              <div style="height:100%;width:${Math.min(100, c.job_pct)}%;background:${barCol};border-radius:4px;"></div>
+            </div>
+          </div>`;
+		}).join('') :
 		'<div style="padding:12px 14px;color:#777;font-size:12.5px;">No thermofoil colors ran in this timeframe.</div>';
 
+	const ftrPct = d.first_time_right_pct ?? 100;
+	const gbPct = d.go_back_job_pct ?? 0;
+	const scPct = d.service_call_job_pct ?? 0;
+
 	box.innerHTML = `
-    <div style="max-width:780px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
-      <!-- Top Subtle Telemetry Strip -->
+    <div style="max-width:840px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
+      <!-- Top Telemetry Strip -->
       <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;background:#14171f;border:1px solid #282d3c;border-radius:8px;padding:8px 14px;font-size:12px;color:#9ca3af;">
-        <span>👁 Page Visits: <strong style="color:#e5e7eb;">${t.visits ?? 1}</strong></span>
-        <span>⏱ This Session: <strong style="color:var(--green);">${fmtDuration(thisSessionSecs)}</strong></span>
+        <span>👁 Visits: <strong style="color:#e5e7eb;">${t.visits ?? 1}</strong></span>
+        <span>⏱ Session: <strong style="color:var(--green);">${fmtDuration(thisSessionSecs)}</strong></span>
         <span>🕒 Total Shop Time: <strong style="color:#7dd3fc;">${fmtDuration(t.active_secs ?? thisSessionSecs)}</strong></span>
         <span>🟢 Active Devices: <strong style="color:var(--gold);">${t.active_sessions ?? 1}</strong></span>
       </div>
 
-      <!-- Clean Main Analytics List -->
+      <!-- Visual Quality & Rework Ratio Bar (All Jobs Past & Present) -->
+      <div class="card" style="padding:14px 16px;border-color:#34394a;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+          <strong style="font-size:12.5px;color:var(--gold);text-transform:uppercase;letter-spacing:0.5px;">All-Time Job Quality &amp; Rework Ratio (${d.total_all_time_jobs ?? 0} Total Jobs)</strong>
+          <span style="font-size:12px;color:var(--green);">First-Time-Right: <strong>${ftrPct}%</strong></span>
+        </div>
+        <div style="height:12px;background:#14171f;border-radius:6px;overflow:hidden;display:flex;" title="First-Time-Right ${ftrPct}% | Go Backs ${gbPct}% | Service Calls ${scPct}%">
+          <div style="width:${ftrPct}%;background:var(--green);" title="Clean Jobs: ${ftrPct}%"></div>
+          <div style="width:${gbPct}%;background:#e5c07b;" title="Go Backs: ${gbPct}%"></div>
+          <div style="width:${scPct}%;background:#dc2626;" title="Service Calls: ${scPct}%"></div>
+        </div>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:11.5px;color:#9ca3af;margin-top:7px;">
+          <span><span style="color:var(--green);">●</span> Clean / No Issues: <strong>${ftrPct}%</strong></span>
+          <span><span style="color:#e5c07b;">●</span> Go Backs: <strong>${gbPct}%</strong></span>
+          <span><span style="color:#ff8fa3;">●</span> Service Calls: <strong>${scPct}%</strong></span>
+        </div>
+      </div>
+
+      <!-- Main Structured Metrics List -->
       <div class="card" style="padding:0;overflow:hidden;border-color:#34394a;">
         <div style="padding:10px 16px;background:#161922;border-bottom:1px solid #2c3140;display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:var(--gold);text-transform:uppercase;">Production &amp; Quality Metrics</span>
-          <span style="font-size:11.5px;color:#8b92a5;">${t.active_jobs ?? 0} Active Jobs • ${t.completed_jobs ?? 0} Completed</span>
+          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:var(--gold);text-transform:uppercase;">Production &amp; Quality List</span>
+          <span style="font-size:11.5px;color:#8b92a5;">${t.active_jobs ?? 0} Active • ${t.completed_jobs ?? 0} Completed</span>
         </div>
         ${listRows}
       </div>
 
-      <!-- Scrollable Different Colors Ran List -->
-      <div class="card" style="padding:0;overflow:hidden;border-color:#34394a;">
-        <div style="padding:10px 16px;background:#161922;border-bottom:1px solid #2c3140;display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:#7dd3fc;text-transform:uppercase;">Different Colors Ran (${d.colors_ran.length})</span>
-          <span style="font-size:11.5px;color:#8b92a5;">Inventory SKUs: ${t.inventory_skus ?? 0}</span>
+      <!-- Interactive Thermofoil Color % Share Donut + Scrollable Bar List -->
+      <div class="card" style="padding:14px 16px;border-color:#34394a;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:#7dd3fc;text-transform:uppercase;">Thermofoil Usage % Relative to Jobs Ran (${breakdown.length} Colors)</span>
+          <span style="font-size:11.5px;color:#8b92a5;">Scrollable breakdown</span>
         </div>
-        <div style="max-height:190px;overflow-y:auto;">
-          ${colorsHtml}
+        <div style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;">
+          ${buildDonutSvg(breakdown)}
+          <div style="flex:1;min-width:260px;max-height:220px;overflow-y:auto;background:#14171f;border:1px solid #262a35;border-radius:8px;">
+            ${colorBarsHtml}
+          </div>
         </div>
       </div>
     </div>`;
