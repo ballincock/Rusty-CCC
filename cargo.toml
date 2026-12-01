@@ -19,3 +19,4 @@ wry = "0.47"
 subtle = "2.6"
 zeroize = "1.8"
 ureq = "2.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
