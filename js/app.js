@@ -132,14 +132,19 @@ async function renderChat(markRead = false) {
 	}
 }
 
+const isOpenStatus = st => st === 'active' || st === 'rework_required';
+
 async function sendChat() {
-	const inp = $('chat-input'),
-		text = inp.value.trim();
-	if (!text) return;
+	const inp = $('chat-in');
+	const msg = inp.value.trim();
+	if (!msg) return;
 	inp.value = '';
 	await apiFetch('/api/chat', {
 		method: 'POST',
-		body: `recipient=${encodeURIComponent(activeChatPeer)}&message=${encodeURIComponent(text)}`
+		body: {
+			message: msg,
+			recipient: activeChatPeer
+		}
 	});
 	await renderChat(true);
 }
@@ -159,21 +164,38 @@ function renderJobs() {
 }
 
 async function loadJobDetail(id) {
-	selectedJob = await (await apiFetch('/api/jobs/' + id)).json();
+	const res = await apiFetch(`/api/jobs/${id}`, {
+		cache: 'no-store'
+	});
+	if (!res.ok) return;
+	selectedJob = await res.json();
 	renderJobs();
+
 	const rem = selectedJob.pieces
-		.filter(p => p.quantity > p.completed_qty)
-		.map(p => `<div>• <strong>${p.quantity - p.completed_qty}x</strong> ${p.width}" × ${p.height}" [${escHtml(p.color)}] ${p.is_hamper ? '[Hamper]' : ''} ${p.is_drawer ? '[Drawer]' : ''} ${p.is_slab ? '[Slab]' : ''} ${p.wood_grain ? '[Grain]' : ''} ${p.vertical_grain ? '[V-Grain]' : ''}</div>`)
+		.filter(p => p.completed_qty < p.quantity)
+		.map(p => `<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;">${p.width}" × ${p.height}" — <strong>${p.quantity - p.completed_qty}</strong> of ${p.quantity} left (${escHtml(p.color)} • ${escHtml(p.part_type)}${p.is_slab ? ' • Slab' : ''})</div>`)
 		.join('');
-	const done = selectedJob.pieces.filter(p => p.completed_qty > 0).map(p => `<div>✓ <strong>${p.completed_qty}x</strong> ${p.width}" × ${p.height}" [${escHtml(p.color)}]</div>`).join('');
-	const notes = selectedJob.notes.map(n => `<div>- ${escHtml(n.note_text)} <small style="color:#888">(${escHtml(n.created_at)})</small></div>`).join('');
+
+	const done = selectedJob.pieces
+		.filter(p => p.completed_qty >= p.quantity)
+		.map(p => `<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;color:var(--green);">✓ ${p.width}" × ${p.height}" — ${p.quantity} pcs (${escHtml(p.color)} • ${escHtml(p.part_type)})</div>`)
+		.join('');
+
+	const notes = (selectedJob.notes || [])
+		.map(n => `<div style="padding:6px 8px;background:#14171f;border-radius:5px;margin-bottom:5px;font-size:12.5px;"><span style="color:var(--gold);">${escHtml(n.created_at)}${n.author ? ' • ' + escHtml(n.author) : ''}:</span> ${escHtml(n.note_text)}</div>`)
+		.join('');
+
+	const reworkTag = selectedJob.status === 'rework_required' ?
+		' <span style="background:rgba(220,38,38,0.2);color:#ff8fa3;border:1px solid #dc2626;padding:2px 7px;border-radius:10px;font-size:11px;vertical-align:middle;">REWORK REQUIRED</span>' :
+		'';
+
 	$('job-detail').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-      <h3 style="margin:0;color:var(--gold)">${escHtml(selectedJob.job_name)} (#${escHtml(selectedJob.job_number)})</h3>
+      <h3 style="margin:0;color:var(--gold)">${escHtml(selectedJob.job_name)} (#${escHtml(selectedJob.job_number)})${reworkTag}</h3>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn" style="border-color:#e5c07b;color:#e5c07b;" onclick="openIncidentForm('go_back')">↩ Go Back</button>
         <button class="btn" style="border-color:#ff6478;color:#ff8fa3;" onclick="openIncidentForm('service_call')">🛠 Service Call</button>
-        ${selectedJob.status === 'active'
+        ${isOpenStatus(selectedJob.status)
           ? `<button class="btn" onclick="openJobModal(selectedJob)">Edit Job</button><button class="btn-primary" onclick="setStatus(${selectedJob.id},'completed')">Mark Complete</button>`
           : `<button class="btn" onclick="setStatus(${selectedJob.id},'active')">Reopen</button><button class="btn-primary" onclick="delJob(${selectedJob.id})">Delete Job</button>`}
       </div>
@@ -184,7 +206,7 @@ async function loadJobDetail(id) {
         <strong id="incident-title" style="color:#ff8fa3;">Log Go Back</strong>
         <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="$('incident-box').classList.add('hidden')">✕</button>
       </div>
-      <div style="font-size:12px;color:#aaa;margin-bottom:6px;">Submitting will automatically reopen this job if closed and record the reason in Notes &amp; Analytics.</div>
+      <div style="font-size:12px;color:#aaa;margin-bottom:6px;">Submitting will automatically reopen this job as Rework Required and record the reason in Notes &amp; Analytics.</div>
       <input type="hidden" id="incident-kind" value="go_back">
       <input type="text" id="incident-reason" placeholder="Reason for Go Back or Service Call..." style="width:100%;margin-bottom:8px;">
       <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -193,24 +215,13 @@ async function loadJobDetail(id) {
       </div>
     </div>
 
-    <p>Install: ${escHtml(selectedJob.installation_date || 'N/A')} | Thermo Ready: ${escHtml(selectedJob.thermofoil_ready_date || 'N/A')}</p>
+    <p style="font-size:13px;color:#ccc;">Install: ${escHtml(selectedJob.installation_date || 'N/A')} | Thermo Ready: ${escHtml(selectedJob.thermofoil_ready_date || 'N/A')}</p>
     <h4>Uncompleted Pieces</h4>${rem || '<span style="color:#888">None</span>'}
     <h4>Completed Pieces</h4>${done || '<span style="color:#888">None</span>'}
     <h4>Notes</h4>${notes || '<span style="color:#888">No notes</span>'}
     <div style="display:flex;gap:6px;margin-top:8px;"><input type="text" id="note-in" placeholder="Add note..." style="flex:1;"><button class="btn-primary" onclick="saveNote(${selectedJob.id})">Save Note</button></div>`;
-
 }
 
-async function setStatus(id, st) {
-	await apiFetch(`/api/jobs/${id}/status`, {
-		method: 'POST',
-		body: 'status=' + st
-	});
-	allJobs = await (await apiFetch('/api/jobs')).json();
-	selectedJob = null;
-	renderJobs();
-	$('job-detail').innerHTML = '';
-}
 async function delJob(id) {
 	if (!confirm('Delete job?')) return;
 	await apiFetch('/api/jobs/' + id, {
@@ -221,12 +232,28 @@ async function delJob(id) {
 	renderJobs();
 	$('job-detail').innerHTML = '';
 }
+
+async function setStatus(id, st) {
+	await apiFetch(`/api/jobs/${id}/status`, {
+		method: 'POST',
+		body: {
+			status: st
+		}
+	});
+	allJobs = await (await apiFetch('/api/jobs')).json();
+	selectedJob = null;
+	renderJobs();
+	$('job-detail').innerHTML = '';
+}
+
 async function saveNote(id) {
 	const v = $('note-in').value.trim();
 	if (!v) return;
 	await apiFetch(`/api/jobs/${id}/notes`, {
 		method: 'POST',
-		body: 'note_text=' + encodeURIComponent(v)
+		body: {
+			note_text: v
+		}
 	});
 	loadJobDetail(id);
 }
@@ -246,6 +273,11 @@ function openJobModal(job) {
 }
 
 function addModalRow(p = {}) {
+	const isDrawInit = !!p.is_drawer;
+	const isSlabInit = !isDrawInit && !!p.is_slab;
+	const isGrainInit = !!p.wood_grain;
+	const isVGrainInit = isGrainInit && !!p.vertical_grain;
+
 	const r = el('div', {
 		className: 'm-row',
 		style: 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;'
@@ -255,37 +287,93 @@ function addModalRow(p = {}) {
     <input type="number" placeholder="Qty" class="rq" style="width:55px" value="${Number(p.quantity || 1)}">
     <input type="text" placeholder="Color" class="rc" style="width:90px" value="${escHtml(p.color || 'White')}">
     <label><input type="checkbox" class="r-hamp" ${p.is_hamper ? 'checked' : ''}> Hamper</label>
-    <label><input type="checkbox" class="r-draw" ${p.is_drawer ? 'checked' : ''}> Drawer</label>
-    <label><input type="checkbox" class="r-slab" ${p.is_slab ? 'checked' : ''}> Slab</label>
-    <label><input type="checkbox" class="r-grain" ${p.wood_grain ? 'checked' : ''}> Grain</label>
-    <label><input type="checkbox" class="r-vgrain" ${p.vertical_grain ? 'checked' : ''} ${p.wood_grain && p.is_hamper ? '' : 'disabled'}> V-Grain</label>
+    <label><input type="checkbox" class="r-draw" ${isDrawInit ? 'checked' : ''} ${isSlabInit ? 'disabled' : ''}> Drawer</label>
+    <label><input type="checkbox" class="r-slab" ${isSlabInit ? 'checked' : ''} ${isDrawInit ? 'disabled' : ''}> Slab</label>
+    <label><input type="checkbox" class="r-grain" ${isGrainInit ? 'checked' : ''}> Grain</label>
+    <label><input type="checkbox" class="r-vgrain" ${isVGrainInit ? 'checked' : ''} ${isGrainInit ? '' : 'disabled'}> V-Grain</label>
     <button class="btn" onclick="this.parentElement.remove()">✕</button>`);
+
+	const drawEl = r.querySelector('.r-draw');
+	const slabEl = r.querySelector('.r-slab');
+	const grainEl = r.querySelector('.r-grain');
+	const vgrainEl = r.querySelector('.r-vgrain');
+
 	const sync = () => {
-		const ok = r.querySelector('.r-grain').checked && r.querySelector('.r-hamp').checked;
-		const vg = r.querySelector('.r-vgrain');
-		vg.disabled = !ok;
-		if (!ok) vg.checked = false;
+		// Drawer and Slab cannot both be selected
+		if (drawEl.checked) {
+			slabEl.checked = false;
+			slabEl.disabled = true;
+		} else {
+			slabEl.disabled = false;
+		}
+		if (slabEl.checked) {
+			drawEl.checked = false;
+			drawEl.disabled = true;
+		} else {
+			drawEl.disabled = false;
+		}
+		// V-Grain is enabled whenever Grain is checked (for Door, Drawer, or Hamper)
+		vgrainEl.disabled = !grainEl.checked;
+		if (!grainEl.checked) vgrainEl.checked = false;
 	};
-	r.querySelector('.r-grain').onchange = sync;
-	r.querySelector('.r-hamp').onchange = sync;
+
+	drawEl.onchange = sync;
+	slabEl.onchange = sync;
+	grainEl.onchange = sync;
+	sync();
 	$('modal-rows').appendChild(r);
 }
 
 async function submitJobModal() {
-	const pieces = Array.from(document.querySelectorAll('.m-row')).map(r => [
-		r.querySelector('.rw').value, r.querySelector('.rh').value, r.querySelector('.rq').value, r.querySelector('.rc').value.trim() || 'White',
-		r.querySelector('.r-grain').checked ? 1 : 0, r.querySelector('.r-vgrain').checked ? 1 : 0,
-		r.querySelector('.r-draw').checked ? 1 : 0, r.querySelector('.r-slab').checked ? 1 : 0, r.querySelector('.r-hamp').checked ? 1 : 0
-	].join('|')).join(';');
-	const body = `job_name=${encodeURIComponent($('m-name').value)}&job_number=${encodeURIComponent($('m-num').value)}&installation_date=${encodeURIComponent($('m-inst').value)}&thermofoil_ready_date=${encodeURIComponent($('m-therm').value)}&paintable_mdf=${$('m-paint').checked ? 1 : 0}&pieces=${encodeURIComponent(pieces)}`;
-	await apiFetch(editJobId ? '/api/jobs/' + editJobId : '/api/jobs', {
-		method: editJobId ? 'PUT' : 'POST',
-		body
+	const isPaintable = !!$('m-paint')?.checked;
+	const pieces = Array.from(document.querySelectorAll('#modal-rows .m-row')).map(r => {
+		const isHamp = !!r.querySelector('.r-hamp')?.checked;
+		const isDraw = !!r.querySelector('.r-draw')?.checked;
+		const isSlab = !isDraw && !!r.querySelector('.r-slab')?.checked;
+		const isGrain = !!r.querySelector('.r-grain')?.checked;
+		const isVGrain = isGrain && !!r.querySelector('.r-vgrain')?.checked;
+		const partType = isHamp ? 'Hamper' : isDraw ? 'Drawer' : 'Door';
+		const rawCol = r.querySelector('.rc')?.value.trim() || 'White';
+		return {
+			width: parseFloat(r.querySelector('.rw')?.value) || 0,
+			height: parseFloat(r.querySelector('.rh')?.value) || 0,
+			quantity: parseInt(r.querySelector('.rq')?.value, 10) || 1,
+			color: isPaintable ? 'Paintable MDF' : rawCol,
+			part_type: partType,
+			is_slab: isSlab,
+			handle_position: 'None',
+			lock_grain: isGrain,
+			vertical_grain: isVGrain
+		};
 	});
+
+	const payload = {
+		job_name: $('m-name').value.trim(),
+		job_number: $('m-num').value.trim(),
+		installation_date: $('m-inst').value.trim(),
+		thermofoil_ready_date: $('m-therm').value.trim(),
+		color_verified: true,
+		pieces
+	};
+
+	const url = editJobId ? `/api/jobs/${editJobId}` : '/api/jobs';
+	const res = await apiFetch(url, {
+		method: editJobId ? 'PUT' : 'POST',
+		body: payload
+	});
+	const rawText = await res.text();
+	let data = {};
+	try {
+		data = JSON.parse(rawText);
+	} catch (_) {}
+	if (!res.ok) return showToast(`(${res.status}) ${data.error || rawText || 'Could not save job.'}`);
+
 	$('job-modal').classList.add('hidden');
-	allJobs = await (await apiFetch('/api/jobs')).json();
+	allJobs = await (await apiFetch('/api/jobs', {
+		cache: 'no-store'
+	})).json();
 	renderJobs();
-	if (editJobId) loadJobDetail(editJobId);
+	showToast(editJobId ? 'Job updated!' : 'Job created!');
 }
 
 function exportJobsCsv() {
@@ -299,7 +387,7 @@ async function loadTemplates() {
 	if (res.ok) {
 		allJobs = await res.json();
 		if (tplJob) {
-			tplJob = allJobs.find(j => j.id === tplJob.id && j.status === 'active') || null;
+			tplJob = allJobs.find(j => j.id === tplJob.id && isOpenStatus(j.status)) || null;
 		}
 	}
 	renderTplJobs();
@@ -312,7 +400,8 @@ function renderTplJobs() {
 	const box = $('tpl-jobs');
 	if (!box) return;
 	box.innerHTML = '';
-	allJobs.filter(j => j.status === 'active').forEach(j => {
+	allJobs.filter(j => isOpenStatus(j.status)).forEach(j => {
+		const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
 		box.appendChild(el('div', {
 			className: 'card',
 			style: `cursor:pointer;border-color:${tplJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
@@ -321,7 +410,7 @@ function renderTplJobs() {
 				renderTplJobs();
 				await reloadTplJobPieces(j.id);
 			}
-		}, `<strong>${escHtml(j.job_name)}</strong><br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
+		}, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
 	});
 }
 
@@ -411,12 +500,13 @@ function placeSup(p) {
 		w: p.sup_w,
 		h: p.sup_h
 	};
+	const canRotate = !p.wood_grain || !!p.vertical_grain;
 	let w0 = v0.w,
 		h0 = v0.h,
 		target = null,
 		spot = null;
 	for (const s of tables) {
-		spot = findSpot(s, w0, h0) || (!p.wood_grain ? findSpot(s, h0, w0) : null);
+		spot = findSpot(s, w0, h0) || (canRotate ? findSpot(s, h0, w0) : null);
 		if (spot) {
 			target = s;
 			w0 = spot.w;
@@ -446,6 +536,7 @@ function placeSup(p) {
 		pieceId: p.id,
 		color: p.color,
 		grain: !!p.wood_grain,
+		vgrain: !!p.vertical_grain,
 		x: spot.x,
 		y: spot.y,
 		w: w0,
@@ -523,7 +614,6 @@ function renderTplBeds() {
 		}, 'Run This Table'));
 		card.appendChild(hdr);
 
-		// 1" Grid background + 2" perimeter border overlay
 		const gridPx = SCALE;
 		const bed = el('div', {
 			style: `position:relative;width:${BED_W * SCALE}px;height:${BED_H * SCALE}px;` +
@@ -534,19 +624,19 @@ function renderTplBeds() {
 				`border:2px solid var(--gold);overflow:hidden;box-shadow:inset 0 0 0 ${BORDER * SCALE}px rgba(229,192,123,0.08);`
 		});
 
-		// Dashed inner usable boundary (96" x 42")
 		bed.appendChild(el('div', {
 			style: `position:absolute;left:${BORDER * SCALE}px;top:${BORDER * SCALE}px;` +
 				`width:${(BED_W - BORDER * 2) * SCALE}px;height:${(BED_H - BORDER * 2) * SCALE}px;` +
 				`border:1px dashed rgba(229,192,123,0.35);pointer-events:none;box-sizing:border-box;`
 		}));
 
-		// Dimension ruler badge
 		bed.appendChild(el('div', {
 			style: 'position:absolute;right:6px;bottom:4px;font-size:10px;color:rgba(255,255,255,0.45);pointer-events:none;'
 		}, `100" × 46" Bed • 2" Border • 1" Grid`));
 
 		s.placed.forEach(p => {
+			const canRotate = !p.grain || !!p.vgrain;
+			const grainBadge = p.grain ? (p.vgrain ? ' [V-Grain]' : ' [Grain 🔒]') : '';
 			const pieceEl = el('div', {
 				style: `position:absolute;left:${p.x * SCALE}px;top:${p.y * SCALE}px;width:${p.w * SCALE}px;height:${p.h * SCALE}px;` +
 					`background:rgba(114,28,47,0.9);border:1.5px solid var(--gold);color:#fff;font-size:11px;padding:4px;` +
@@ -554,14 +644,14 @@ function renderTplBeds() {
 			}, `
         <div>
           <strong>#${escHtml(p.jobNum)}</strong> • ${p.w}" × ${p.h}"
-          <div style="font-size:10px;color:#e5c07b;">${escHtml(p.color)}${p.grain ? ' [Grain]' : ''}</div>
+          <div style="font-size:10px;color:#e5c07b;">${escHtml(p.color)}${grainBadge}</div>
         </div>
       `);
 
 			const ctrl = el('div', {
 				style: 'display:flex;gap:3px;margin-top:3px;'
 			});
-			if (!p.grain) {
+			if (canRotate) {
 				ctrl.appendChild(el('button', {
 					className: 'btn',
 					style: 'padding:1px 6px;font-size:10px;',
@@ -657,17 +747,19 @@ async function runTables(list) {
 	if (!list?.length) return;
 	const byJob = new Map();
 	list.flatMap(s => s.placed).forEach(p => {
-		if (!byJob.has(p.jobId)) byJob.set(p.jobId, new Map());
-		const m = byJob.get(p.jobId);
-		m.set(p.pieceId, (m.get(p.pieceId) || 0) + 1);
+		if (!byJob.has(p.jobId)) byJob.set(p.jobId, {});
+		byJob.get(p.jobId)[p.pieceId] = (byJob.get(p.jobId)[p.pieceId] || 0) + 1;
 	});
 	let first = true;
-	for (const [jid, m] of byJob.entries()) {
-		const tParam = first ? `&tables=${list.length}` : '&tables=0';
+	for (const [jid, piece_runs] of byJob.entries()) {
+		const tablesCount = first ? list.length : 0;
 		first = false;
 		await apiFetch(`/api/jobs/${jid}/runs`, {
 			method: 'POST',
-			body: Array.from(m.entries()).map(([pid, c]) => `run_${pid}=${c}`).join('&') + tParam
+			body: {
+				tables: tablesCount,
+				piece_runs
+			}
 		});
 	}
 	const ran = new Set(list);
@@ -698,7 +790,8 @@ function renderHingeJobs() {
 	const box = $('hinge-jobs');
 	if (!box) return;
 	box.innerHTML = '';
-	allJobs.filter(j => j.status === 'active').forEach(j => {
+	allJobs.filter(j => isOpenStatus(j.status)).forEach(j => {
+		const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
 		box.appendChild(el('div', {
 			className: 'card',
 			style: `cursor:pointer;border-color:${hingeJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
@@ -707,7 +800,7 @@ function renderHingeJobs() {
 				renderHingeJobs();
 				await renderHingeCalc();
 			}
-		}, `<strong>${escHtml(j.job_name)}</strong><br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
+		}, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
 	});
 }
 
@@ -845,25 +938,35 @@ function openInvForm() {
 }
 
 async function saveInvItem() {
-	const name = $('inv-name').value.trim();
-	if (!name) return showToast('Item name is required.');
-	await apiFetch('/api/inventory', {
+	const payload = {
+		id: parseInt($('inv-id').value, 10) || null,
+		name: $('inv-name').value.trim(),
+		category: $('inv-fcat').value,
+		quantity: parseFloat($('inv-qty').value) || 0,
+		unit: $('inv-unit').value.trim() || 'rolls',
+		min_threshold: parseFloat($('inv-min').value) || 0
+	};
+	const res = await apiFetch('/api/inventory', {
 		method: 'POST',
-		body: `name=${encodeURIComponent(name)}&category=${encodeURIComponent($('inv-cat').value.trim() || 'Thermofoil Roll')}&quantity=${encodeURIComponent($('inv-qty').value || '0')}&unit=${encodeURIComponent($('inv-unit').value.trim() || 'pcs')}&min_threshold=${encodeURIComponent($('inv-min').value || '0')}&notes=${encodeURIComponent($('inv-notes').value.trim())}`
+		body: payload
 	});
+	if (!res.ok) return showToast('Could not save inventory item.');
+	$('inv-id').value = '';
 	$('inv-name').value = '';
-	$('inv-notes').value = '';
-	$('inv-form-box')?.classList.add('hidden');
+	$('inv-form')?.classList.add('hidden');
 	await renderInventory();
 }
 
-async function adjInv(id, d) {
+async function adjInv(id, delta) {
 	await apiFetch(`/api/inventory/${id}/adjust`, {
 		method: 'POST',
-		body: 'delta=' + d
+		body: {
+			delta
+		}
 	});
-	renderInventory();
+	await renderInventory();
 }
+
 async function delInv(id) {
 	if (confirm('Delete inventory item?')) {
 		await apiFetch('/api/inventory/' + id, {
@@ -936,13 +1039,18 @@ function openIncidentForm(kind) {
 async function submitJobIncident(id) {
 	const kind = $('incident-kind').value;
 	const reason = $('incident-reason').value.trim();
-	const ccc = $('incident-ccc').checked ? '1' : '0';
+	const ccc_fault = $('incident-ccc').checked;
 	if (!reason) return showToast('Please enter a reason for the Go Back or Service Call.');
 	const res = await apiFetch(`/api/jobs/${id}/incident`, {
 		method: 'POST',
-		body: `kind=${encodeURIComponent(kind)}&reason=${encodeURIComponent(reason)}&ccc_fault=${ccc}`
+		body: {
+			kind,
+			reason,
+			ccc_fault
+		}
 	});
-	if (!res.ok) return showToast('Could not save record.');
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) return showToast(data.error || 'Could not save record.');
 	allJobs = await (await apiFetch('/api/jobs')).json();
 	jobTab = 'active';
 	await loadJobDetail(id);
