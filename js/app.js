@@ -135,17 +135,22 @@ async function renderChat(markRead = false) {
 const isOpenStatus = st => st === 'active' || st === 'rework_required';
 
 async function sendChat() {
-	const inp = $('chat-in');
+	const inp = $('chat-input');
+	if (!inp) return;
 	const msg = inp.value.trim();
 	if (!msg) return;
 	inp.value = '';
-	await apiFetch('/api/chat', {
+	const res = await apiFetch('/api/chat', {
 		method: 'POST',
 		body: {
 			message: msg,
 			recipient: activeChatPeer
 		}
 	});
+	if (!res.ok) {
+		const d = await res.json().catch(() => ({}));
+		return showToast(d.error || 'Could not send chat message.');
+	}
 	await renderChat(true);
 }
 
@@ -223,14 +228,20 @@ async function loadJobDetail(id) {
 }
 
 async function delJob(id) {
-	if (!confirm('Delete job?')) return;
-	await apiFetch('/api/jobs/' + id, {
+	const res = await apiFetch('/api/jobs/' + id, {
 		method: 'DELETE'
 	});
-	allJobs = await (await apiFetch('/api/jobs')).json();
+	if (!res.ok) {
+		const d = await res.json().catch(() => ({}));
+		return showToast(d.error || 'Could not delete job.');
+	}
+	allJobs = await (await apiFetch('/api/jobs', {
+		cache: 'no-store'
+	})).json();
 	selectedJob = null;
 	renderJobs();
 	$('job-detail').innerHTML = '';
+	showToast('Job deleted.');
 }
 
 async function setStatus(id, st) {
@@ -299,6 +310,7 @@ function addModalRow(p = {}) {
 	const vgrainEl = r.querySelector('.r-vgrain');
 
 	const sync = () => {
+		// Drawer and Slab cannot both be selected
 		if (drawEl.checked) {
 			slabEl.checked = false;
 			slabEl.disabled = true;
@@ -311,6 +323,7 @@ function addModalRow(p = {}) {
 		} else {
 			drawEl.disabled = false;
 		}
+		// V-Grain is enabled whenever Grain is checked (for Door, Drawer, or Hamper)
 		vgrainEl.disabled = !grainEl.checked;
 		if (!grainEl.checked) vgrainEl.checked = false;
 	};
@@ -901,15 +914,29 @@ function exportHingeCsv() {
 }
 
 async function renderInventory() {
-	const res = await apiFetch('/api/inventory');
+	const res = await apiFetch('/api/inventory', {
+		cache: 'no-store'
+	});
 	if (!res.ok) return;
 	allInventory = await res.json();
-	const q = ($('inv-search')?.value || '').trim().toLowerCase();
 	const box = $('inv-list');
 	if (!box) return;
+	const q = ($('inv-search')?.value || '').trim().toLowerCase();
+	const cat = $('inv-cat')?.value || 'All';
 	box.innerHTML = '';
 
-	allInventory.filter(it => !q || it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q)).forEach(it => {
+	const filtered = allInventory.filter(it => {
+		const matchCat = cat === 'All' || String(it.category || '').toLowerCase() === cat.toLowerCase();
+		const matchQ = !q || it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q);
+		return matchCat && matchQ;
+	});
+
+	if (!filtered.length) {
+		box.innerHTML = '<div style="padding:12px;color:#888;font-size:13px;">No inventory items match the selected filter.</div>';
+		return;
+	}
+
+	filtered.forEach(it => {
 		const low = Number(it.quantity) <= Number(it.min_threshold);
 		box.appendChild(el('div', {
 			className: 'card',
@@ -966,12 +993,15 @@ async function adjInv(id, delta) {
 }
 
 async function delInv(id) {
-	if (confirm('Delete inventory item?')) {
-		await apiFetch('/api/inventory/' + id, {
-			method: 'DELETE'
-		});
-		renderInventory();
+	const res = await apiFetch('/api/inventory/' + id, {
+		method: 'DELETE'
+	});
+	if (!res.ok) {
+		const d = await res.json().catch(() => ({}));
+		return showToast(d.error || 'Could not delete inventory item.');
 	}
+	await renderInventory();
+	showToast('Inventory item deleted.');
 }
 
 function exportInventoryCsv() {
