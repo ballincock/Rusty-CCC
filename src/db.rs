@@ -2,6 +2,8 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 
 const STORE_FILE: &str = "thermo_rs_data.json";
@@ -103,11 +105,25 @@ pub fn load_store() -> Mutex<ThermoStore> {
     Mutex::new(store)
 }
 
+fn harden_store_acl(path: &str) {
+    #[cfg(windows)]
+    if let Ok(user) = std::env::var("USERNAME") {
+        let p = path.to_string();
+        std::thread::spawn(move || {
+            let grant = format!("{}:(F)", user);
+            let _ = std::process::Command::new("icacls")
+                .args([&p, "/inheritance:r", "/grant:r", &grant])
+                .creation_flags(0x08000000)
+                .output();
+        });
+    }
+}
+
 pub fn save_store(store: &ThermoStore) {
     if let Ok(json) = serde_json::to_string_pretty(store) {
         let tmp = format!("{}.tmp", STORE_FILE);
-        if fs::write(&tmp, json).is_ok() {
-            let _ = fs::rename(&tmp, STORE_FILE);
+        if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, STORE_FILE).is_ok() {
+            harden_store_acl(STORE_FILE);
         }
     }
 }
