@@ -1,4 +1,5 @@
 use crate::db::{save_store, ThermoStore, UserAccount};
+use chrono::Local;
 use pbkdf2::pbkdf2_hmac;
 use rand::Rng;
 use serde::Serialize;
@@ -216,6 +217,7 @@ fn create_session(
   save_sessions(guard);
   token
 }
+
 pub fn register_user(
   store_mtx: &Mutex<ThermoStore>,
   auth_mtx: &Mutex<AuthState>,
@@ -223,9 +225,6 @@ pub fn register_user(
   ua: &str,
   form: &HashMap<String, String>,
 ) -> Result<(String, String), String> {
-  if !form.get("website").map(|s| s.is_empty()).unwrap_or(true) {
-    return Err("Registration blocked.".into());
-  }
   let user = form.get("username").map(|s| s.trim()).unwrap_or("");
   let pass = form.get("password").map(|s| s.as_str()).unwrap_or("");
   let conf = form
@@ -236,17 +235,29 @@ pub fn register_user(
   let cid = form.get("captchaId").map(|s| s.as_str()).unwrap_or("");
   let cans = form.get("captchaAns").map(|s| s.as_str()).unwrap_or("");
 
-  let mut auth = auth_mtx.lock().unwrap();
-  consume_captcha(&mut auth, cid, cans)?;
+  {
+    let mut auth = auth_mtx.lock().unwrap();
+    consume_captcha(&mut auth, cid, cans)?;
+  }
 
-  if user.len() < 3 {
-    return Err("Username must be at least 3 characters.".into());
+  if user.len() < 3
+    || user.len() > 24
+    || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+  {
+    return Err(
+      "Username must be 3-24 letters, numbers, or underscores.".into(),
+    );
   }
   if pass.len() < 12 {
     return Err("Passphrase must be at least 12 characters.".into());
   }
   if pass != conf {
     return Err("Passphrases do not match.".into());
+  }
+  if !pin.is_empty()
+    && (pin.len() != 5 || !pin.chars().all(|c| c.is_ascii_digit()))
+  {
+    return Err("Quick PIN must be exactly 5 digits (or leave blank).".into());
   }
 
   let mut store = store_mtx.lock().unwrap();
@@ -255,29 +266,41 @@ pub fn register_user(
     .iter()
     .any(|u| u.username.eq_ignore_ascii_case(user))
   {
-    return Err("Username already exists.".into());
+    return Err("That operator username is already registered.".into());
   }
 
   let salt_hex = random_hex(16);
   let pass_hash_hex = hash_secret(pass, &salt_hex);
-  let pin_hash_hex =
-    if pin.len() == 5 && pin.chars().all(|c| c.is_ascii_digit()) {
-      Some(hash_secret(pin, &salt_hex))
-    } else {
-      None
-    };
+  let pin_hash_hex = if pin.is_empty() {
+    None
+  } else {
+    Some(hash_secret(pin, &salt_hex))
+  };
+  let rec_code = format!("TH-{}", random_hex(6).to_uppercase());
+  let recovery_code_hash = hash_secret(&rec_code, &salt_hex);
 
   let id = store.next_id;
   store.next_id += 1;
+  let is_first_user = store.users.is_empty();
+
   store.users.push(UserAccount {
     id,
     username: user.to_string(),
     salt_hex,
     pass_hash_hex,
     pin_hash_hex,
+    recovery_code_hash,
+    created_at: Local::now().format("%Y-%m-%d").to_string(),
+    role: if is_first_user {
+      crate::db::UserRole::Admin
+    } else {
+      crate::db::UserRole::Operator
+    },
   });
   save_store(&mut store);
+  drop(store);
 
+  let mut auth = auth_mtx.lock().unwrap();
   let tok = create_session(&mut auth, user, ip, ua);
   Ok((tok, user.to_string()))
 }
