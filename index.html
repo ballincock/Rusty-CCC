@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Rusty-CCC</title>
+<title>Thermo.TS — Java Localhost Suite</title>
 <style>
- :root{--bg:#16181e;--panel:#20232c;--burgundy:#721c2f;--gold:#e5c07b;--green:#4ade80}
+:root{--bg:#16181e;--panel:#20232c;--burgundy:#721c2f;--gold:#e5c07b;--green:#4ade80}
 *{box-sizing:border-box;font-family:'Segoe UI',sans-serif}
 body{margin:0;background:var(--bg);color:#fff;height:100vh;display:flex;flex-direction:column}
 .hidden{display:none!important}
@@ -45,7 +45,7 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
 <body>
   <div id="auth-overlay" class="modal-bg" style="background:var(--bg); z-index:999;">
     <div class="modal-card" style="width:440px;">
-      <h2 style="margin-top:0; color:var(--gold); text-align:center;">Rusty-CCC Authentication</h2>
+      <h2 style="margin-top:0; color:var(--gold); text-align:center;">Thermo.TS Security Gate</h2>
       <div style="display:flex; gap:8px; margin-bottom:12px;">
         <button id="tab-login" class="btn-primary" style="flex:1;" onclick="setAuthMode('login')">Sign In</button>
         <button id="tab-reg" class="btn" style="flex:1;" onclick="setAuthMode('register')">Register</button>
@@ -76,7 +76,7 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
   </div>
   <div id="view-hub" class="hidden" style="flex:1; display:flex; align-items:center; justify-content:center;">
     <div style="background:var(--panel); border:2px solid var(--gold); border-radius:12px; padding:2.5rem 3rem; width:460px; text-align:center;">
-      <h1 style="margin:0 0 6px;">Rusty-CCC</h1>
+      <h1 style="margin:0 0 6px;">Thermo.JCC</h1>
       <p style="color:var(--gold); margin:0 0 12px;"></p>
       <div style="margin-bottom:18px; color:var(--green); font-size:13px;"> Signed in as <strong id="active-operator">-</strong> • <button class="btn" style="padding:3px 10px; font-size:12px; margin-left:4px;" onclick="logoutUser()">Logout</button>
         <button class="btn" style="padding:3px 10px; font-size:12px; margin-left:4px;" onclick="toggleSessions()">Active Sessions</button>
