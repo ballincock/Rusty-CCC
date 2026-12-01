@@ -3,6 +3,7 @@ use pbkdf2::pbkdf2_hmac;
 use rand::Rng;
 use serde::Serialize;
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,7 +36,14 @@ fn hash_secret(secret: &str, salt_hex: &str) -> String {
     out.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-#[derive(Clone)]
+fn ct_eq_hex(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SessionRecord {
     pub token: String,
     pub username: String,
@@ -57,11 +65,41 @@ pub struct FailRecord {
     pub locked_until_ms: u64,
 }
 
-#[derive(Default)]
 pub struct AuthState {
     pub sessions: HashMap<String, SessionRecord>,
     pub captchas: HashMap<String, CaptchaRecord>,
     pub failures: HashMap<String, FailRecord>,
+}
+
+const SESS_FILE: &str = "thermo_rs_sessions.json";
+
+pub fn load_sessions() -> HashMap<String, SessionRecord> {
+    let now = now_ms();
+    let mut map: HashMap<String, SessionRecord> = std::fs::read_to_string(SESS_FILE)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    map.retain(|_, s| now <= s.expires_ms);
+    map
+}
+
+pub fn save_sessions(guard: &AuthState) {
+    if let Ok(json) = serde_json::to_string(&guard.sessions) {
+        let tmp = format!("{}.tmp", SESS_FILE);
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, SESS_FILE);
+        }
+    }
+}
+
+impl Default for AuthState {
+    fn default() -> Self {
+        Self {
+            sessions: load_sessions(),
+            captchas: HashMap::new(),
+            failures: HashMap::new(),
+        }
+    }
 }
 
 fn check_rate_limit(guard: &AuthState, key: &str) -> Result<(), String> {
@@ -156,6 +194,7 @@ fn create_session(guard: &mut AuthState, username: &str, ip: &str, ua: &str) -> 
             expires_ms: now + 12 * 3600 * 1000,
         },
     );
+    save_sessions(guard);
     token
 }
 pub fn register_user(
@@ -260,8 +299,13 @@ pub fn login_user(
     };
 
     let check_hex = hash_secret(cred, &acct.salt_hex);
-    let valid_pass = check_hex == acct.pass_hash_hex;
-    let valid_pin = cred.len() == 5 && acct.pin_hash_hex.as_deref() == Some(check_hex.as_str());
+    let valid_pass = ct_eq_hex(&check_hex, &acct.pass_hash_hex);
+    let valid_pin = cred.len() == 5
+        && acct
+            .pin_hash_hex
+            .as_deref()
+            .map(|p| ct_eq_hex(&check_hex, p))
+            .unwrap_or(false);
     if !valid_pass && !valid_pin {
         record_failure(&mut auth, &rate_key);
         record_failure(&mut auth, ip);
@@ -320,4 +364,5 @@ pub fn revoke_sessions(auth_mtx: &Mutex<AuthState>, current_token: &str, prefix:
         }
         !(!prefix.is_empty() && tok.starts_with(prefix))
     });
+    save_sessions(&auth);
 }
