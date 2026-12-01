@@ -168,19 +168,37 @@ async function loadJobDetail(id) {
 	const done = selectedJob.pieces.filter(p => p.completed_qty > 0).map(p => `<div>✓ <strong>${p.completed_qty}x</strong> ${p.width}" × ${p.height}" [${escHtml(p.color)}]</div>`).join('');
 	const notes = selectedJob.notes.map(n => `<div>- ${escHtml(n.note_text)} <small style="color:#888">(${escHtml(n.created_at)})</small></div>`).join('');
 	$('job-detail').innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
       <h3 style="margin:0;color:var(--gold)">${escHtml(selectedJob.job_name)} (#${escHtml(selectedJob.job_number)})</h3>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn" style="border-color:#e5c07b;color:#e5c07b;" onclick="openIncidentForm('go_back')">↩ Go Back</button>
+        <button class="btn" style="border-color:#ff6478;color:#ff8fa3;" onclick="openIncidentForm('service_call')">🛠 Service Call</button>
         ${selectedJob.status === 'active'
           ? `<button class="btn" onclick="openJobModal(selectedJob)">Edit Job</button><button class="btn-primary" onclick="setStatus(${selectedJob.id},'completed')">Mark Complete</button>`
           : `<button class="btn" onclick="setStatus(${selectedJob.id},'active')">Reopen</button><button class="btn-primary" onclick="delJob(${selectedJob.id})">Delete Job</button>`}
       </div>
     </div>
+
+    <div id="incident-box" class="hidden card" style="margin-top:10px;background:#14171f;border-color:#dc2626;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <strong id="incident-title" style="color:#ff8fa3;">Log Go Back</strong>
+        <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="$('incident-box').classList.add('hidden')">✕</button>
+      </div>
+      <div style="font-size:12px;color:#aaa;margin-bottom:6px;">Submitting will automatically reopen this job if closed and record the reason in Notes &amp; Analytics.</div>
+      <input type="hidden" id="incident-kind" value="go_back">
+      <input type="text" id="incident-reason" placeholder="Reason for Go Back or Service Call..." style="width:100%;margin-bottom:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <label style="font-size:13px;color:#e5c07b;cursor:pointer;"><input type="checkbox" id="incident-ccc"> CCC Fault</label>
+        <button class="btn-primary" onclick="submitJobIncident(${selectedJob.id})">Save &amp; Reopen Job</button>
+      </div>
+    </div>
+
     <p>Install: ${escHtml(selectedJob.installation_date || 'N/A')} | Thermo Ready: ${escHtml(selectedJob.thermofoil_ready_date || 'N/A')}</p>
     <h4>Uncompleted Pieces</h4>${rem || '<span style="color:#888">None</span>'}
     <h4>Completed Pieces</h4>${done || '<span style="color:#888">None</span>'}
     <h4>Notes</h4>${notes || '<span style="color:#888">No notes</span>'}
     <div style="display:flex;gap:6px;margin-top:8px;"><input type="text" id="note-in" placeholder="Add note..." style="flex:1;"><button class="btn-primary" onclick="saveNote(${selectedJob.id})">Save Note</button></div>`;
+
 }
 
 async function setStatus(id, st) {
@@ -627,10 +645,13 @@ async function runTables(list) {
 		const m = byJob.get(p.jobId);
 		m.set(p.pieceId, (m.get(p.pieceId) || 0) + 1);
 	});
+	let first = true;
 	for (const [jid, m] of byJob.entries()) {
+		const tParam = first ? `&tables=${list.length}` : '&tables=0';
+		first = false;
 		await apiFetch(`/api/jobs/${jid}/runs`, {
 			method: 'POST',
-			body: Array.from(m.entries()).map(([pid, c]) => `run_${pid}=${c}`).join('&')
+			body: Array.from(m.entries()).map(([pid, c]) => `run_${pid}=${c}`).join('&') + tParam
 		});
 	}
 	const ran = new Set(list);
@@ -870,23 +891,174 @@ function connectSse() {
 	};
 }
 
-async function nav(v) {
-	currentView = v;
-	['hub', 'jobs', 'templates', 'hinge', 'inventory'].forEach(id => $('view-' + id)?.classList.toggle('hidden', id !== v));
-	if (v === 'hub') return renderChat();
-	if (v === 'inventory') return renderInventory();
-	const res = await apiFetch('/api/jobs');
-	if (res.ok) allJobs = await res.json();
-	if (v === 'jobs') renderJobs();
-	if (v === 'templates') {
-		tplPieces.clear();
-		renderTplJobs();
-		await pullTableState();
+function nav(v) {
+	['hub', 'jobs', 'templates', 'hinge', 'inventory', 'analytics'].forEach(id => {
+		const el = $('view-' + id);
+		if (el) el.classList.toggle('hidden', id !== v);
+	});
+	if (v === 'jobs') return loadJobs();
+	if (v === 'templates') return loadTemplates();
+	if (v === 'hinge') return loadHingeJobs();
+	if (v === 'inventory') return loadInventory();
+	if (v === 'analytics') return loadAnalytics();
+}
+
+function openIncidentForm(kind) {
+	const box = $('incident-box');
+	if (!box) return;
+	$('incident-kind').value = kind;
+	$('incident-title').textContent = kind === 'service_call' ? '🛠 Log Service Call' : '↩ Log Go Back';
+	$('incident-reason').value = '';
+	$('incident-ccc').checked = false;
+	box.classList.remove('hidden');
+	$('incident-reason').focus();
+}
+
+async function submitJobIncident(id) {
+	const kind = $('incident-kind').value;
+	const reason = $('incident-reason').value.trim();
+	const ccc = $('incident-ccc').checked ? '1' : '0';
+	if (!reason) return showToast('Please enter a reason for the Go Back or Service Call.');
+	const res = await apiFetch(`/api/jobs/${id}/incident`, {
+		method: 'POST',
+		body: `kind=${encodeURIComponent(kind)}&reason=${encodeURIComponent(reason)}&ccc_fault=${ccc}`
+	});
+	if (!res.ok) return showToast('Could not save record.');
+	allJobs = await (await apiFetch('/api/jobs')).json();
+	jobTab = 'active';
+	await loadJobDetail(id);
+	showToast(kind === 'service_call' ? 'Service Call logged & job reopened.' : 'Go Back logged & job reopened.');
+}
+
+let currentAnalyticsPeriod = 'week';
+
+let sessionStartMs = Date.now();
+
+setInterval(() => {
+	if (authToken && !document.hidden) {
+		apiFetch('/api/telemetry/ping', {
+			method: 'POST'
+		}).catch(() => {});
 	}
-	if (v === 'hinge') {
-		renderHingeJobs();
-		await renderHingeCalc();
+}, 15000);
+
+function fmtDuration(secs) {
+	const h = Math.floor(secs / 3600);
+	const m = Math.floor((secs % 3600) / 60);
+	return h > 0 ? `${h}h ${m}m` : `${m}m ${secs % 60}s`;
+}
+
+async function loadAnalytics(period = currentAnalyticsPeriod) {
+	currentAnalyticsPeriod = period;
+	document.querySelectorAll('#analytics-tabs button').forEach(b => {
+		b.className = b.getAttribute('data-period') === period ? 'btn-primary' : 'btn';
+	});
+	const box = $('analytics-body');
+	if (!box) return;
+
+	const res = await apiFetch(`/api/analytics?period=${encodeURIComponent(period)}`, {
+		cache: 'no-store'
+	});
+	if (!res.ok) {
+		box.innerHTML = '<span style="color:#ff8fa3;">Failed to load analytics.</span>';
+		return;
 	}
+	const payload = await res.json();
+	const d = payload.report || payload;
+	const t = payload.telemetry || {};
+	const thisSessionSecs = Math.floor((Date.now() - sessionStartMs) / 1000);
+
+	const metrics = [{
+			label: 'Jobs Ran',
+			val: d.jobs_ran,
+			sub: 'Unique jobs processed on table',
+			color: 'var(--gold)'
+		},
+		{
+			label: 'Tables Ran',
+			val: d.tables_ran,
+			sub: 'Full or partial 100" × 46" beds run',
+			color: 'var(--gold)'
+		},
+		{
+			label: 'Pieces Ran',
+			val: d.pieces_ran,
+			sub: 'Total individual MDF components pressed',
+			color: 'var(--green)'
+		},
+		{
+			label: 'Square Footage in Material (MDF) Ran',
+			val: `${d.mdf_sq_ft} sq ft`,
+			sub: 'Net surface area pressed',
+			color: 'var(--green)'
+		},
+		{
+			label: 'Yards of Thermofoil Ran',
+			val: `${d.thermofoil_yards} yds`,
+			sub: 'Calculated at 3 yards per table run',
+			color: '#7dd3fc'
+		},
+		{
+			label: 'Go Backs',
+			val: d.go_backs,
+			sub: `CCC Fault: ${d.go_backs_ccc}`,
+			color: '#e5c07b'
+		},
+		{
+			label: 'Service Calls',
+			val: d.service_calls,
+			sub: `CCC Fault: ${d.service_calls_ccc}`,
+			color: '#ff8fa3'
+		}
+	];
+
+	const listRows = metrics.map(m => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid #232734;">
+      <div>
+        <div style="font-size:14px;font-weight:600;color:#f3f4f6;">${m.label}</div>
+        <div style="font-size:11.5px;color:#8b92a5;margin-top:2px;">${m.sub}</div>
+      </div>
+      <div style="font-size:18px;font-weight:700;color:${m.color};font-variant-numeric:tabular-nums;">${m.val}</div>
+    </div>`).join('');
+
+	const colorsHtml = d.colors_ran.length ?
+		d.colors_ran.map(c => `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 14px;border-bottom:1px solid #202430;font-size:13px;">
+          <span>🎨 ${escHtml(c)}</span>
+          <span style="font-size:11px;color:#8b92a5;">Active in period</span>
+        </div>`).join('') :
+		'<div style="padding:12px 14px;color:#777;font-size:12.5px;">No thermofoil colors ran in this timeframe.</div>';
+
+	box.innerHTML = `
+    <div style="max-width:780px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
+      <!-- Top Subtle Telemetry Strip -->
+      <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;background:#14171f;border:1px solid #282d3c;border-radius:8px;padding:8px 14px;font-size:12px;color:#9ca3af;">
+        <span>👁 Page Visits: <strong style="color:#e5e7eb;">${t.visits ?? 1}</strong></span>
+        <span>⏱ This Session: <strong style="color:var(--green);">${fmtDuration(thisSessionSecs)}</strong></span>
+        <span>🕒 Total Shop Time: <strong style="color:#7dd3fc;">${fmtDuration(t.active_secs ?? thisSessionSecs)}</strong></span>
+        <span>🟢 Active Devices: <strong style="color:var(--gold);">${t.active_sessions ?? 1}</strong></span>
+      </div>
+
+      <!-- Clean Main Analytics List -->
+      <div class="card" style="padding:0;overflow:hidden;border-color:#34394a;">
+        <div style="padding:10px 16px;background:#161922;border-bottom:1px solid #2c3140;display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:var(--gold);text-transform:uppercase;">Production &amp; Quality Metrics</span>
+          <span style="font-size:11.5px;color:#8b92a5;">${t.active_jobs ?? 0} Active Jobs • ${t.completed_jobs ?? 0} Completed</span>
+        </div>
+        ${listRows}
+      </div>
+
+      <!-- Scrollable Different Colors Ran List -->
+      <div class="card" style="padding:0;overflow:hidden;border-color:#34394a;">
+        <div style="padding:10px 16px;background:#161922;border-bottom:1px solid #2c3140;display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:#7dd3fc;text-transform:uppercase;">Different Colors Ran (${d.colors_ran.length})</span>
+          <span style="font-size:11.5px;color:#8b92a5;">Inventory SKUs: ${t.inventory_skus ?? 0}</span>
+        </div>
+        <div style="max-height:190px;overflow-y:auto;">
+          ${colorsHtml}
+        </div>
+      </div>
+    </div>`;
 }
 
 window.bootWorkshop = async function() {
