@@ -310,7 +310,6 @@ function addModalRow(p = {}) {
 	const vgrainEl = r.querySelector('.r-vgrain');
 
 	const sync = () => {
-		// Drawer and Slab cannot both be selected
 		if (drawEl.checked) {
 			slabEl.checked = false;
 			slabEl.disabled = true;
@@ -323,7 +322,6 @@ function addModalRow(p = {}) {
 		} else {
 			drawEl.disabled = false;
 		}
-		// V-Grain is enabled whenever Grain is checked (for Door, Drawer, or Hamper)
 		vgrainEl.disabled = !grainEl.checked;
 		if (!grainEl.checked) vgrainEl.checked = false;
 	};
