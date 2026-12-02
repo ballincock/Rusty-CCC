@@ -310,9 +310,15 @@ pub fn login_user(
   form: &HashMap<String, String>,
 ) -> Result<(String, String), String> {
   let user = form.get("username").map(|s| s.trim()).unwrap_or("");
-  let mode = form.get("mode").map(|s| s.as_str()).unwrap_or("password");
-  let secret = form.get("secret").map(|s| s.as_str()).unwrap_or("");
-
+  let mode = form.get("mode").map(|s| s.as_str()).unwrap_or("");
+  let secret = form
+    .get("credential")
+    .or_else(|| form.get("secret"))
+    .or_else(|| form.get("password"))
+    .or_else(|| form.get("pin"))
+    .or_else(|| form.get("recoveryCode"))
+    .map(|s| s.as_str())
+    .unwrap_or("");
   {
     let auth = auth_mtx.lock().unwrap();
     check_rate_limit(&auth, ip)?;
@@ -338,7 +344,15 @@ pub fn login_user(
       .map(|ph| ct_eq_hex(ph, &cand_hash))
       .unwrap_or(false),
     "recovery" => ct_eq_hex(&acct.recovery_code_hash, &cand_hash),
-    _ => ct_eq_hex(&acct.pass_hash_hex, &cand_hash),
+    _ => {
+      ct_eq_hex(&acct.pass_hash_hex, &cand_hash)
+        || acct
+          .pin_hash_hex
+          .as_deref()
+          .map(|ph| ct_eq_hex(ph, &cand_hash))
+          .unwrap_or(false)
+        || ct_eq_hex(&acct.recovery_code_hash, &cand_hash)
+    }
   };
 
   let canonical_user = acct.username.clone();
