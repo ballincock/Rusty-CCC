@@ -828,6 +828,19 @@ async fn api_job_runs(
       tables_add,
       &today,
     );
+    let ts_label = Local::now().format("%Y-%m-%d %I:%M %p").to_string();
+    for alert_msg in &summary.low_stock_alerts {
+      let aid = store.next_id;
+      store.next_id += 1;
+      store.alerts.push(db::ShopAlert {
+        id: aid,
+        item_id: 0,
+        item_name: jnum.clone(),
+        message: alert_msg.clone(),
+        created_at: ts_label.clone(),
+        acknowledged: false,
+      });
+    }
 
     if let Some(first) = logged_entries.first_mut() {
       first.tables_count = tables_add;
@@ -974,6 +987,7 @@ async fn api_inv_create(
         name: name.to_string(),
         category: req.category.trim().to_string(),
         quantity: qty,
+        initial_quantity: qty,
         unit: req.unit.trim().to_string(),
         min_threshold: min_t,
         unit_cost: cost,
@@ -1727,6 +1741,44 @@ async fn security_headers_mw(
   res
 }
 
+async fn api_reorder_alerts_list(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+  if require_user(&st, &headers, None).is_err() {
+    return Err(ApiError {
+      status: StatusCode::UNAUTHORIZED,
+      code: "UNAUTH",
+      message: "Authentication required".into(),
+    });
+  }
+  let store = st.store.lock().unwrap();
+  let active: Vec<_> = store.alerts.iter().rev().take(50).cloned().collect();
+  Ok(Json(active))
+}
+
+async fn api_reorder_alerts_ack(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+  if require_user(&st, &headers, None).is_err() {
+    return Err(ApiError {
+      status: StatusCode::UNAUTHORIZED,
+      code: "UNAUTH",
+      message: "Authentication required".into(),
+    });
+  }
+  {
+    let mut store = st.store.lock().unwrap();
+    for a in &mut store.alerts {
+      a.acknowledged = true;
+    }
+    save_store(&mut store);
+  }
+  broadcast_event(&st.tx, "inventory", None);
+  Ok(Json(json!({ "ok": true })))
+}
+
 async fn run_axum_server() {
   let (tx, _) = broadcast::channel::<String>(128);
   let state = Arc::new(AppState {
@@ -1812,6 +1864,8 @@ async fn run_axum_server() {
     .route("/api/backup", post(api_backup_now))
     .route("/api/admin/users", get(api_users_list))
     .route("/api/admin/users/role", post(api_user_set_role))
+    .route("/api/reorder-alerts", get(api_reorder_alerts_list))
+    .route("/api/reorder-alerts/ack", post(api_reorder_alerts_ack))
     .layer(axum::middleware::from_fn(security_headers_mw))
     .with_state(state);
   if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:8080").await {
