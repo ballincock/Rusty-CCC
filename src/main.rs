@@ -12,7 +12,6 @@ use auth::{
   revoke_sessions, validate_session, AuthState,
 };
 use axum::{
-  body::Bytes,
   extract::{ConnectInfo, Path, Query, State},
   http::{header, HeaderMap, StatusCode},
   response::{
@@ -62,6 +61,7 @@ struct AppState {
   tx: broadcast::Sender<String>,
   total_visits: AtomicU64,
   total_active_secs: AtomicU64,
+  store_dirty: std::sync::atomic::AtomicBool,
 }
 
 fn broadcast_event(
@@ -406,20 +406,71 @@ async fn api_job_detail(
   State(st): State<Arc<AppState>>,
   headers: HeaderMap,
   Path(id): Path<i64>,
-) -> impl IntoResponse {
-  let _ = match require_user(&st, &headers, None) {
-    Ok(v) => v,
-    Err(r) => return r,
-  };
-  let store = st.store.lock().unwrap();
-  match store.jobs.iter().find(|j| j.id == id) {
-    Some(j) => Json(j.clone()).into_response(),
-    None => (
-      StatusCode::NOT_FOUND,
-      Json(json!({ "error": "Job not found" })),
-    )
-      .into_response(),
+) -> Result<impl IntoResponse, ApiError> {
+  if require_user(&st, &headers, None).is_err() {
+    return Err(ApiError {
+      status: StatusCode::UNAUTHORIZED,
+      code: "UNAUTH",
+      message: "Authentication required".into(),
+    });
   }
+  let store = st.store.lock().unwrap();
+  let j = store
+    .jobs
+    .iter()
+    .find(|j| j.id == id)
+    .ok_or_else(|| ApiError::not_found("JOB_NOT_FOUND", "Job not found."))?;
+
+  let mut material_cost = 0.0;
+  let mut tables_pressed = 0i64;
+  let mut sq_ft_pressed = 0.0;
+
+  for r in store.run_logs.iter().filter(|r| r.job_id == id) {
+    material_cost += r.material_cost;
+    tables_pressed += r.tables_count;
+    sq_ft_pressed += r.sq_ft;
+  }
+
+  let est = calc::estimate_job_material_cost(j, &store.inventory);
+  let active_cost = if material_cost > 0.0 {
+    material_cost
+  } else {
+    est.est_total_cost
+  };
+  let rework_count = store.incidents.iter().filter(|i| i.job_id == id).count();
+  let net_profit = j.quote_price - active_cost;
+  let margin_pct = if j.quote_price > 0.0 {
+    ((net_profit / j.quote_price) * 1000.0).round() / 10.0
+  } else {
+    0.0
+  };
+
+  Ok(Json(json!({
+      "id": j.id,
+      "job_name": j.job_name,
+      "job_number": j.job_number,
+      "creation_date": j.creation_date,
+      "installation_date": j.installation_date,
+      "thermofoil_ready_date": j.thermofoil_ready_date,
+      "paintable_mdf": j.paintable_mdf,
+      "color_verified": j.color_verified,
+      "quote_price": j.quote_price,
+      "status": j.status,
+      "pieces": j.pieces,
+      "notes": j.notes,
+      "cost_summary": {
+          "est_total_cost": est.est_total_cost,
+          "est_mdf_sheets": est.est_mdf_sheets,
+          "est_tables": est.est_tables,
+          "est_thermofoil_yards": est.est_thermofoil_yards,
+          "material_cost": (material_cost * 100.0).round() / 100.0,
+          "tables_pressed": tables_pressed,
+          "sq_ft_pressed": (sq_ft_pressed * 100.0).round() / 100.0,
+          "rework_incidents": rework_count,
+          "net_profit": (net_profit * 100.0).round() / 100.0,
+          "margin_pct": margin_pct
+      }
+  })))
 }
 
 async fn api_job_support_pieces(
@@ -541,6 +592,11 @@ async fn api_job_create(
       thermofoil_ready_date: req.thermofoil_ready_date.trim().to_string(),
       paintable_mdf: has_paintable,
       color_verified: req.color_verified,
+      quote_price: security::memory::sanitize_dimension(
+        req.quote_price,
+        0.0,
+        10_000_000.0,
+      ),
       status: JobStatus::Active,
       pieces,
       notes: Vec::new(),
@@ -602,6 +658,8 @@ async fn api_job_update(
     j.installation_date = req.installation_date.trim().to_string();
     j.thermofoil_ready_date = req.thermofoil_ready_date.trim().to_string();
     j.color_verified = req.color_verified;
+    j.quote_price =
+      security::memory::sanitize_dimension(req.quote_price, 0.0, 10_000_000.0);
     j.pieces.clear();
 
     let mut has_paintable = false;
@@ -758,23 +816,25 @@ async fn api_job_runs(
             tables_count: 0,
             timestamp_ms: now,
             operator: actor.clone(),
+            material_cost: 0.0,
           });
           next_id += 1;
         }
       }
     }
-    if let Some(first) = logged_entries.first_mut() {
-      first.tables_count = tables_add;
-    }
-    store.next_id = next_id;
-    store.run_logs.extend(logged_entries);
-
     let summary = calc::deduct_run_materials(
       &mut store.inventory,
       &color_sqft,
       tables_add,
       &today,
     );
+
+    if let Some(first) = logged_entries.first_mut() {
+      first.tables_count = tables_add;
+      first.material_cost = summary.total_cost_usd;
+    }
+    store.next_id = next_id;
+    store.run_logs.extend(logged_entries);
     save_store(&mut store);
     (summary, jnum)
   };
@@ -786,8 +846,11 @@ async fn api_job_runs(
     "TABLE_RUN",
     &format!("Job #{} (id={})", jnum, id),
     &format!(
-      "Tables: {}, MDF deducted: {} sheets, Thermofoil: {} yds",
-      tables_add, summary.mdf_sheets_used, summary.thermofoil_yards_used
+      "Tables: {}, MDF: {} sheets, Foil: {} yds, Cost: ${:.2}",
+      tables_add,
+      summary.mdf_sheets_used,
+      summary.thermofoil_yards_used,
+      summary.total_cost_usd
     ),
   );
   broadcast_event(
@@ -803,6 +866,7 @@ async fn api_job_runs(
       "ok": true,
       "mdf_sheets_used": summary.mdf_sheets_used,
       "thermofoil_yards_used": summary.thermofoil_yards_used,
+      "total_cost_usd": summary.total_cost_usd,
       "low_stock_alerts": summary.low_stock_alerts
   })))
 }
@@ -887,6 +951,8 @@ async fn api_inv_create(
     security::memory::sanitize_dimension(req.quantity, 0.0, 1_000_000.0);
   let min_t =
     security::memory::sanitize_dimension(req.min_threshold, 0.0, 1_000_000.0);
+  let cost =
+    security::memory::sanitize_dimension(req.unit_cost, 0.0, 1_000_000.0);
 
   {
     let mut store = st.store.lock().unwrap();
@@ -897,6 +963,7 @@ async fn api_inv_create(
         it.quantity = qty;
         it.unit = req.unit.trim().to_string();
         it.min_threshold = min_t;
+        it.unit_cost = cost;
         it.updated_at = today;
       }
     } else {
@@ -909,6 +976,7 @@ async fn api_inv_create(
         quantity: qty,
         unit: req.unit.trim().to_string(),
         min_threshold: min_t,
+        unit_cost: cost,
         notes: String::new(),
         updated_at: today,
       });
@@ -1041,31 +1109,22 @@ async fn api_table_get(
 async fn api_table_post(
   State(st): State<Arc<AppState>>,
   headers: HeaderMap,
-  body: Bytes,
+  body: String,
 ) -> impl IntoResponse {
-  let _ = match require_user(&st, &headers, None) {
-    Ok(v) => v,
-    Err(r) => return r,
-  };
+  if require_user(&st, &headers, None).is_err() {
+    return StatusCode::UNAUTHORIZED.into_response();
+  }
   if body.len() > security::memory::MAX_TABLE_STATE_BYTES {
-    return (
-      StatusCode::PAYLOAD_TOO_LARGE,
-      Json(json!({ "error": "Table payload exceeds 256 KB limit." })),
-    )
-      .into_response();
+    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
   }
-  if let Ok(raw) = String::from_utf8(body.to_vec()) {
-    if serde_json::from_str::<Value>(&raw).is_err() {
-      return (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "error": "Invalid JSON payload." })),
-      )
-        .into_response();
-    }
+  if serde_json::from_str::<serde_json::Value>(&body).is_err() {
+    return StatusCode::BAD_REQUEST.into_response();
+  }
+  {
     let mut store = st.store.lock().unwrap();
-    store.live_table_json = raw;
-    save_store(&mut store);
+    store.live_table_json = body;
   }
+  st.store_dirty.store(true, Ordering::Release);
   broadcast_event(&st.tx, "table", None);
   Json(json!({ "ok": true })).into_response()
 }
@@ -1461,6 +1520,88 @@ async fn api_analytics(
   .into_response()
 }
 
+#[derive(serde::Deserialize)]
+struct SetUserRoleRequest {
+  username: String,
+  role: db::UserRole,
+}
+
+async fn api_users_list(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+  let (_, actor) = require_user(&st, &headers, None).map_err(|_| ApiError {
+    status: StatusCode::UNAUTHORIZED,
+    code: "UNAUTH",
+    message: "Authentication required".into(),
+  })?;
+  let store = st.store.lock().unwrap();
+  security::rbac::require_permission(
+    &store,
+    &actor,
+    security::rbac::Permission::ManageUsers,
+  )?;
+  let list: Vec<_> = store
+    .users
+    .iter()
+    .map(|u| {
+      json!({
+          "id": u.id,
+          "username": u.username,
+          "role": u.role,
+          "created_at": u.created_at
+      })
+    })
+    .collect();
+  Ok(Json(list))
+}
+
+async fn api_user_set_role(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Json(req): Json<SetUserRoleRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+  let (_, actor) = require_user(&st, &headers, None).map_err(|_| ApiError {
+    status: StatusCode::UNAUTHORIZED,
+    code: "UNAUTH",
+    message: "Authentication required".into(),
+  })?;
+  let target_user = req.username.trim();
+  if target_user.eq_ignore_ascii_case(&actor) && req.role != db::UserRole::Admin
+  {
+    return Err(ApiError::bad_request(
+      "SELF_DEMOTE_BLOCKED",
+      "Cannot demote your own active Admin account.",
+    ));
+  }
+  {
+    let mut store = st.store.lock().unwrap();
+    security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::ManageUsers,
+    )?;
+    let u = store
+      .users
+      .iter_mut()
+      .find(|u| u.username.eq_ignore_ascii_case(target_user))
+      .ok_or_else(|| {
+        ApiError::not_found("USER_NOT_FOUND", "Operator not found.")
+      })?;
+    u.role = req.role;
+    save_store(&mut store);
+  }
+  security::audit::append_audit_event(
+    db::SQLITE_DB_FILE,
+    now_ms(),
+    &actor,
+    "ROLE_CHANGED",
+    target_user,
+    &format!("Set role to {:?}", req.role),
+  );
+  Ok(Json(json!({ "ok": true })))
+}
+
 async fn api_audit_list(
   State(st): State<Arc<AppState>>,
   headers: HeaderMap,
@@ -1559,6 +1700,33 @@ async fn api_backup_now(
   Ok(Json(json!({ "ok": true, "path": path })))
 }
 
+async fn security_headers_mw(
+  req: axum::extract::Request,
+  next: axum::middleware::Next,
+) -> impl IntoResponse {
+  let mut res = next.run(req).await;
+  let h = res.headers_mut();
+  h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        ),
+    );
+  h.insert(
+    header::X_CONTENT_TYPE_OPTIONS,
+    header::HeaderValue::from_static("nosniff"),
+  );
+  h.insert(
+    header::X_FRAME_OPTIONS,
+    header::HeaderValue::from_static("DENY"),
+  );
+  h.insert(
+    header::REFERRER_POLICY,
+    header::HeaderValue::from_static("no-referrer"),
+  );
+  res
+}
+
 async fn run_axum_server() {
   let (tx, _) = broadcast::channel::<String>(128);
   let state = Arc::new(AppState {
@@ -1568,6 +1736,19 @@ async fn run_axum_server() {
     tx,
     total_visits: AtomicU64::new(1),
     total_active_secs: AtomicU64::new(0),
+    store_dirty: std::sync::atomic::AtomicBool::new(false),
+  });
+
+  let flush_state = Arc::clone(&state);
+  tokio::spawn(async move {
+    let mut flush_tick = tokio::time::interval(Duration::from_millis(250));
+    loop {
+      flush_tick.tick().await;
+      if flush_state.store_dirty.swap(false, Ordering::AcqRel) {
+        let mut store = flush_state.store.lock().unwrap();
+        save_store(&mut store);
+      }
+    }
   });
 
   let sweep_state = Arc::clone(&state);
@@ -1629,6 +1810,9 @@ async fn run_axum_server() {
     .route("/api/audit", get(api_audit_list))
     .route("/api/nest/auto", post(api_auto_nest))
     .route("/api/backup", post(api_backup_now))
+    .route("/api/admin/users", get(api_users_list))
+    .route("/api/admin/users/role", post(api_user_set_role))
+    .layer(axum::middleware::from_fn(security_headers_mw))
     .with_state(state);
   if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:8080").await {
     println!("Thermo.TS Rust Server running at http://127.0.0.1:8080");
