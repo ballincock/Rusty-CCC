@@ -117,6 +117,7 @@ pub fn compact_thermo_store(
     if j.notes.len() > MAX_NOTES_PER_JOB {
       let excess = j.notes.len() - MAX_NOTES_PER_JOB;
       j.notes.drain(0..excess);
+      store.chat.shrink_to_fit();
     }
     j.pieces.shrink_to_fit();
     j.notes.shrink_to_fit();
@@ -128,6 +129,7 @@ pub fn compact_thermo_store(
   if store.chat.len() > MAX_CHAT_HISTORY {
     let excess = store.chat.len() - MAX_CHAT_HISTORY;
     store.chat.drain(0..excess);
+    store.chat.shrink_to_fit();
   }
   store.jobs.shrink_to_fit();
   store.inventory.shrink_to_fit();
