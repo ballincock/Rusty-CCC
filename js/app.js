@@ -480,9 +480,27 @@ function renderTplJobs() {
 }
 
 async function reloadTplJobPieces(jobId) {
-	const res = await apiFetch(`/api/jobs/${jobId}/support-pieces`);
+	const res = await apiFetch(`/api/jobs/${jobId}/support-pieces`, {
+		cache: 'no-store'
+	});
 	if (!res.ok) return;
-	tplPieces.set(jobId, await res.json());
+	const rawPieces = await res.json();
+
+	const stagedByPiece = new Map();
+	for (const bed of tables) {
+		for (const placed of (bed.placed || [])) {
+			if (placed.jobId === jobId) {
+				stagedByPiece.set(placed.pieceId, (stagedByPiece.get(placed.pieceId) || 0) + 1);
+			}
+		}
+	}
+
+	for (const p of rawPieces) {
+		const alreadyStaged = stagedByPiece.get(p.id) || 0;
+		p.rem = Math.max(0, (Number(p.rem) || 0) - alreadyStaged);
+	}
+
+	tplPieces.set(jobId, rawPieces);
 	renderTplPieces();
 }
 
@@ -541,7 +559,8 @@ async function pullTableState() {
 	tables = Array.isArray(data.tables) ? data.tables : [];
 	lockedColor = data.lockedColor || null;
 	if (currentView === 'templates') {
-		renderTplPieces();
+		if (tplJob) await reloadTplJobPieces(tplJob.id);
+		else renderTplPieces();
 		renderTplBeds();
 	}
 }
@@ -1590,6 +1609,51 @@ async function triggerHotBackup() {
 	if (!res.ok) return showToast(d.error || 'Backup failed.');
 	showToast(`SQLite Hot Backup saved: ${d.path}`);
 	await openAdminConsole();
+}
+
+async function refreshReorderBell() {
+	if (!authToken) return;
+	const res = await apiFetch('/api/reorder-alerts', {
+		cache: 'no-store'
+	});
+	if (!res.ok) return;
+	const list = await res.json();
+	const unread = list.filter(a => !a.acknowledged).length;
+	const btn = $('reorder-bell-btn');
+	if (btn) {
+		btn.innerHTML = unread > 0 ?
+			`🔔 <span style="color:#ff8fa3;font-weight:700;">Reorder Alerts (${unread})</span>` :
+			'🔔 Alerts (0)';
+		btn.style.borderColor = unread > 0 ? '#dc2626' : '#f59e0b';
+	}
+	const box = $('reorder-alerts-list');
+	if (box) {
+		box.innerHTML = list.length ?
+			list.map(a => `
+          <div style="padding:10px 12px;border-bottom:1px solid #232734;background:${a.acknowledged ? 'transparent' : 'rgba(220,38,38,0.12)'};">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#9ca3af;">
+              <span>${a.acknowledged ? '✓ Acknowledged' : '🔴 ACTION NEEDED'}</span>
+              <span>${escHtml(a.created_at)}</span>
+            </div>
+            <div style="font-size:13px;color:#f3f4f6;margin-top:3px;">${escHtml(a.message)}</div>
+          </div>`).join('') :
+			'<div style="padding:14px;color:#888;font-size:13px;">No low-stock or roll reorder alerts logged.</div>';
+	}
+}
+
+async function toggleReorderAlerts() {
+	const m = $('reorder-alerts-modal');
+	if (!m) return;
+	m.classList.remove('hidden');
+	await refreshReorderBell();
+}
+
+async function ackReorderAlerts() {
+	await apiFetch('/api/reorder-alerts/ack', {
+		method: 'POST'
+	});
+	await refreshReorderBell();
+	showToast('All reorder alerts marked as read.');
 }
 
 window.bootWorkshop = async function() {
