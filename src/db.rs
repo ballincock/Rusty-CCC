@@ -41,6 +41,16 @@ impl JobStatus {
   }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ShopAlert {
+  pub id: i64,
+  pub item_id: i64,
+  pub item_name: String,
+  pub message: String,
+  pub created_at: String,
+  pub acknowledged: bool,
+}
+
 #[derive(
   Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default,
 )]
@@ -140,6 +150,8 @@ pub struct InventoryItem {
   pub name: String,
   pub category: String,
   pub quantity: f64,
+  #[serde(default)]
+  pub initial_quantity: f64,
   pub unit: String,
   pub min_threshold: f64,
   #[serde(default)]
@@ -202,6 +214,8 @@ pub struct ThermoStore {
   pub run_logs: Vec<RunLogEntry>,
   #[serde(default)]
   pub incidents: Vec<IncidentLogEntry>,
+  #[serde(default)]
+  pub alerts: Vec<ShopAlert>,
 }
 
 impl Default for ThermoStore {
@@ -215,6 +229,7 @@ impl Default for ThermoStore {
       live_table_json: r#"{"tables":[],"lockedColor":null}"#.to_string(),
       run_logs: Vec::new(),
       incidents: Vec::new(),
+      alerts: Vec::new(),
     }
   }
 }
