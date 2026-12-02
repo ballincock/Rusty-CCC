@@ -45,7 +45,7 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
 <body>
   <div id="auth-overlay" class="modal-bg" style="background:var(--bg); z-index:999;">
     <div class="modal-card" style="width:440px;">
-      <h2 style="margin-top:0; color:var(--gold); text-align:center;">Thermo.TS Security Gate</h2>
+      <h2 style="margin-top:0; color:var(--gold); text-align:center;">Rusty(CCC) Authentication</h2>
       <div style="display:flex; gap:8px; margin-bottom:12px;">
         <button id="tab-login" class="btn-primary" style="flex:1;" onclick="setAuthMode('login')">Sign In</button>
         <button id="tab-reg" class="btn" style="flex:1;" onclick="setAuthMode('register')">Register</button>
@@ -76,7 +76,7 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
   </div>
   <div id="view-hub" style="flex:1; display:flex; align-items:center; justify-content:center;">
     <div style="background:var(--panel); border:2px solid var(--gold); border-radius:12px; padding:2.5rem 3rem; width:460px; text-align:center;">
-      <h1 style="margin:0 0 6px;">Thermo.JCC</h1>
+      <h1 style="margin:0 0 6px;">Rusty(CCC)</h1>
       <p style="color:var(--gold); margin:0 0 12px;"></p>
       <div style="margin-bottom:18px; color:var(--green); font-size:13px;"> Signed in as <strong id="active-operator">-</strong> • <button class="btn" style="padding:3px 10px; font-size:12px; margin-left:4px;" onclick="logoutUser()">Logout</button>
         <button class="btn" style="padding:3px 10px; font-size:12px; margin-left:4px;" onclick="toggleSessions()">Active Sessions</button>
@@ -87,7 +87,7 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
         <button class="btn-primary" style="padding:14px; font-size:15px;" onclick="nav('templates')">Base Support Nesting Table →</button>
         <button class="btn-primary" style="padding:14px; font-size:15px;" onclick="nav('hinge')">Hinge Reports (Handle Drill Calculator) →</button>
         <button class="btn-primary" style="padding:14px; font-size:15px;" onclick="nav('inventory')">Shop Inventory (Rolls, MDF & Hardware) →</button>
-        <button class="btn" style="padding:9px 14px; font-size:13.5px; font-weight:700; background:#b48214; color:#ffffff; border:2px solid #dc2626; margin-top:4px; letter-spacing:0.3px;" onclick="nav('analytics')">📊 Analytics Panel</button>
+        <button class="btn" style="padding:9px 14px; font-size:13.5px; font-weight:700; background:#252525; color:#ffffff; border:2px solid #dc2626; margin-top:4px; letter-spacing:0.3px;" onclick="nav('analytics')">📊 Analytics Panel</button>
       </div>
     </div>
     <button id="chat-fab" class="btn-primary hidden" onclick="toggleChatDrawer()" style="position:fixed;bottom:18px;right:18px;z-index:950;border-radius:999px;padding:10px 16px;box-shadow:0 6px 20px rgba(0,0,0,0.45);display:flex;align-items:center;gap:6px;">
@@ -205,6 +205,7 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
         <input type="number" step="0.5" id="inv-qty" placeholder="Qty" style="width:80px;">
         <input type="text" id="inv-unit" placeholder="Unit (rolls/sheets)" style="width:110px;">
         <input type="number" step="0.5" id="inv-min" placeholder="Min Alert" style="width:90px;">
+        <input type="number" step="0.01" id="inv-cost" placeholder="$ Unit Cost (e.g. 185.00)" style="width:155px;">
         <input type="text" id="inv-notes" placeholder="Notes / SKU" style="flex:1;">
         <button class="btn-primary" onclick="saveInvItem()">Save</button>
         <button class="btn" onclick="document.getElementById('inv-form').classList.add('hidden')">Cancel</button>
@@ -219,6 +220,7 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
       <div style="display:flex; gap:12px; align-items:center;">
         <button class="btn" onclick="nav('hub')">← Hub</button>
         <h2 style="margin:0;color:var(--gold);">📊 Workshop Analytics Panel</h2>
+        <button class="btn" style="border-color:var(--gold);color:var(--gold);" onclick="openAdminConsole()">🛡 Security &amp; Audit</button>
       </div>
       <div style="display:flex; gap:6px; flex-wrap:wrap;" id="analytics-tabs">
         <button class="btn" data-period="day" onclick="loadAnalytics('day')">Past Day</button>
@@ -239,6 +241,7 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
         <input type="text" id="m-num" placeholder="Job #" style="width:110px;">
         <input type="text" id="m-inst" placeholder="Install (YYYY-MM-DD)" style="width:155px;">
         <input type="text" id="m-therm" placeholder="Thermo Ready" style="width:140px;">
+        <input type="number" step="0.01" id="m-quote" placeholder="$ Job Quote (optional)" style="width:155px;">
         <label style="display:flex; align-items:center; gap:4px;">
           <input type="checkbox" id="m-paint"> Paintable MDF </label>
       </div>
@@ -252,6 +255,18 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
       </div>
     </div>
   </div>
+  <div id="admin-modal" class="modal-bg hidden">
+  <div class="modal-card" style="width:780px;max-width:95vw;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <h3 style="margin:0;color:var(--gold);">🛡 Zero-Trust Security, RBAC &amp; SHA-256 Audit Console</h3>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-primary" onclick="triggerHotBackup()">💾 Hot Backup SQLite</button>
+        <button class="btn" onclick="$('admin-modal').classList.add('hidden')">✕</button>
+      </div>
+    </div>
+    <div id="admin-console-body" style="overflow-y:auto;flex:1;padding-right:4px;"></div>
+  </div>
+</div>
   <script src="/js/auth.js?v=1"></script>
 </body>
 </html>
