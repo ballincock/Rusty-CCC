@@ -347,3 +347,32 @@ pub fn harden_store_acl(path: &str) {
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
   }
 }
+
+pub fn create_hot_backup() -> Result<String, String> {
+  let _ = fs::create_dir_all("backups");
+  let date_tag = chrono::Local::now().format("%Y-%m-%d_%H%M%S").to_string();
+  let dest = format!("backups/thermo_{}.db", date_tag);
+
+  let conn = open_wal_db().map_err(|e| format!("DB open failed: {}", e))?;
+  let sql = format!("VACUUM INTO '{}'", dest.replace('\'', "''"));
+  conn
+    .execute(&sql, [])
+    .map_err(|e| format!("VACUUM INTO failed: {}", e))?;
+
+  harden_store_acl(&dest);
+
+  if let Ok(entries) = fs::read_dir("backups") {
+    let mut files: Vec<String> = entries
+      .flatten()
+      .filter_map(|e| e.path().to_str().map(|s| s.to_string()))
+      .filter(|s| s.ends_with(".db"))
+      .collect();
+    files.sort();
+    if files.len() > 30 {
+      for old in &files[..files.len() - 30] {
+        let _ = fs::remove_file(old);
+      }
+    }
+  }
+  Ok(dest)
+}
