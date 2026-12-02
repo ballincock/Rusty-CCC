@@ -435,6 +435,13 @@ function renderTplPieces() {
 	if (!box) return;
 	box.innerHTML = '';
 	if (!tplJob) return;
+
+	box.appendChild(el('button', {
+		className: 'btn-primary',
+		style: 'width:100%;margin-bottom:8px;padding:8px;',
+		onclick: () => autoNestRemaining()
+	}, '⚡ Auto-Nest All Remaining'));
+
 	(tplPieces.get(tplJob.id) || []).forEach(p => {
 		const ok = p.rem > 0 && (!lockedColor || lockedColor.toLowerCase() === String(p.color || '').toLowerCase());
 		box.appendChild(el('div', {
@@ -621,6 +628,27 @@ function renderTplBeds() {
 			className: 'btn-primary',
 			onclick: () => runTables([s])
 		}, 'Run This Table'));
+		const tNum = s.num || idx + 1;
+		const bt = bedTimers.get(tNum);
+		if (bt) {
+			const mins = String(Math.floor(bt.remSec / 60)).padStart(2, '0');
+			const secs = String(bt.remSec % 60).padStart(2, '0');
+			const isDone = bt.remSec === 0;
+			hdr.appendChild(el('div', {
+				style: `display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:6px;background:${isDone ? 'rgba(74,222,128,0.2)' : '#1a1e29'};border:1px solid ${isDone ? 'var(--green)' : '#7dd3fc'};font-size:12px;`
+			}, `
+        <span style="color:${isDone ? 'var(--green)' : '#7dd3fc'};font-weight:700;">${escHtml(bt.label)}: ${mins}:${secs}</span>
+        <button class="btn" style="padding:1px 6px;font-size:10px;" onclick="stopBedTimer(${tNum})">Reset</button>
+      `));
+		} else {
+			hdr.appendChild(el('div', {
+				style: 'display:flex;gap:5px;'
+			}, `
+        <button class="btn" style="padding:4px 8px;font-size:11.5px;border-color:#7dd3fc;color:#7dd3fc;" onclick="startBedTimer(${tNum},'glue',900,'Glue Flash')">🧪 Glue Flash (15m)</button>
+        <button class="btn" style="padding:4px 8px;font-size:11.5px;border-color:#f59e0b;color:#fcd34d;" onclick="startBedTimer(${tNum},'press',150,'Membrane Press')">🔥 Press (2:30)</button>
+      `));
+		}
+
 		card.appendChild(hdr);
 
 		const gridPx = SCALE;
@@ -1288,6 +1316,96 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
         </div>
       </div>
     </div>`;
+}
+
+const bedTimers = new Map(); 
+
+function playTimerChime() {
+	try {
+		const ctx = new(window.AudioContext || window.webkitAudioContext)();
+		[880, 1174.66].forEach((freq, i) => {
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.frequency.value = freq;
+			gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
+			gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.4);
+			osc.connect(gain);
+			gain.connect(ctx.destination);
+			osc.start(ctx.currentTime + i * 0.18);
+			osc.stop(ctx.currentTime + i * 0.18 + 0.42);
+		});
+	} catch (_) {}
+}
+
+function startBedTimer(tableNum, mode, defaultSec, label) {
+	bedTimers.set(tableNum, {
+		mode,
+		remSec: defaultSec,
+		running: true,
+		label
+	});
+	renderTplBeds();
+}
+
+function stopBedTimer(tableNum) {
+	bedTimers.delete(tableNum);
+	renderTplBeds();
+}
+
+setInterval(() => {
+	let dirty = false;
+	for (const [tNum, t] of bedTimers.entries()) {
+		if (!t.running) continue;
+		t.remSec = Math.max(0, t.remSec - 1);
+		dirty = true;
+		if (t.remSec === 0) {
+			t.running = false;
+			playTimerChime();
+			showToast(`⏰ Table #${tNum}: ${t.label} complete!`);
+		}
+	}
+	if (dirty && currentView === 'templates') renderTplBeds();
+}, 1000);
+
+async function autoNestRemaining() {
+	if (!tplJob) return showToast('Select an active job on the left first.');
+	const list = tplPieces.get(tplJob.id) || [];
+	const candidates = list
+		.filter(p => p.rem > 0)
+		.map(p => {
+			const v0 = p.variants?.at(0) || {
+				w: p.sup_w,
+				h: p.sup_h
+			};
+			return {
+				jobId: tplJob.id,
+				jobNum: tplJob.job_number,
+				pieceId: p.id,
+				color: p.color,
+				w: v0.w,
+				h: v0.h,
+				rem: p.rem,
+				grain: !!p.wood_grain,
+				vgrain: !!p.vertical_grain
+			};
+		});
+	if (!candidates.length) return showToast('No remaining pieces to auto-nest for this job.');
+
+	const res = await apiFetch('/api/nest/auto', {
+		method: 'POST',
+		body: {
+			tables,
+			lockedColor,
+			candidates
+		}
+	});
+	if (!res.ok) return showToast('Auto-nest failed.');
+	const data = await res.json();
+	tables = data.tables || [];
+	lockedColor = data.lockedColor || null;
+	await reloadTplJobPieces(tplJob.id);
+	renderTplBeds();
+	showToast(`Auto-nested ${data.placed_count} piece(s) across ${tables.length} press bed(s).`);
 }
 
 window.bootWorkshop = async function() {
