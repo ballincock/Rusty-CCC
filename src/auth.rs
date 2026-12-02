@@ -41,10 +41,7 @@ fn hash_secret(secret: &str, salt_hex: &str) -> String {
 }
 
 fn ct_eq_hex(a: &str, b: &str) -> bool {
-  if a.len() != b.len() {
-    return false;
-  }
-  a.as_bytes().ct_eq(b.as_bytes()).into()
+  a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -312,57 +309,51 @@ pub fn login_user(
   ua: &str,
   form: &HashMap<String, String>,
 ) -> Result<(String, String), String> {
-  if !form.get("website").map(|s| s.is_empty()).unwrap_or(true) {
-    return Err("Login blocked.".into());
-  }
   let user = form.get("username").map(|s| s.trim()).unwrap_or("");
-  let cred = form.get("credential").map(|s| s.as_str()).unwrap_or("");
-  let cid = form.get("captchaId").map(|s| s.as_str()).unwrap_or("");
-  let cans = form.get("captchaAns").map(|s| s.as_str()).unwrap_or("");
+  let mode = form.get("mode").map(|s| s.as_str()).unwrap_or("password");
+  let secret = form.get("secret").map(|s| s.as_str()).unwrap_or("");
 
-  let rate_key = format!("{}|{}", ip, user.to_ascii_lowercase());
-  let mut auth = auth_mtx.lock().unwrap();
-  check_rate_limit(&auth, &rate_key)?;
-  check_rate_limit(&auth, ip)?;
-
-  if let Err(e) = consume_captcha(&mut auth, cid, cans) {
-    record_failure(&mut auth, ip);
-    return Err(e.into());
+  {
+    let auth = auth_mtx.lock().unwrap();
+    check_rate_limit(&auth, ip)?;
   }
 
   let store = store_mtx.lock().unwrap();
-  let acct = match store
+  let Some(acct) = store
     .users
     .iter()
     .find(|u| u.username.eq_ignore_ascii_case(user))
-  {
-    Some(a) => a,
-    None => {
-      record_failure(&mut auth, &rate_key);
-      record_failure(&mut auth, ip);
-      return Err("Invalid username or passphrase/PIN.".into());
-    }
+  else {
+    drop(store);
+    let mut auth = auth_mtx.lock().unwrap();
+    record_failure(&mut auth, ip);
+    return Err("Invalid credentials.".into());
   };
 
-  let check_hex = hash_secret(cred, &acct.salt_hex);
-  let valid_pass = ct_eq_hex(&check_hex, &acct.pass_hash_hex);
-  let valid_pin = cred.len() == 5
-    && acct
+  let cand_hash = hash_secret(secret, &acct.salt_hex);
+  let ok = match mode {
+    "pin" => acct
       .pin_hash_hex
       .as_deref()
-      .map(|p| ct_eq_hex(&check_hex, p))
-      .unwrap_or(false);
-  if !valid_pass && !valid_pin {
-    record_failure(&mut auth, &rate_key);
+      .map(|ph| ct_eq_hex(ph, &cand_hash))
+      .unwrap_or(false),
+    "recovery" => ct_eq_hex(&acct.recovery_code_hash, &cand_hash),
+    _ => ct_eq_hex(&acct.pass_hash_hex, &cand_hash),
+  };
+
+  let canonical_user = acct.username.clone();
+  drop(store);
+
+  if !ok {
+    let mut auth = auth_mtx.lock().unwrap();
     record_failure(&mut auth, ip);
-    return Err("Invalid username or passphrase/PIN.".into());
+    return Err("Invalid credentials.".into());
   }
 
-  clear_failures(&mut auth, &rate_key);
+  let mut auth = auth_mtx.lock().unwrap();
   clear_failures(&mut auth, ip);
-  let uname = acct.username.clone();
-  let tok = create_session(&mut auth, &uname, ip, ua);
-  Ok((tok, uname))
+  let tok = create_session(&mut auth, &canonical_user, ip, ua);
+  Ok((tok, canonical_user))
 }
 
 pub fn validate_session(
