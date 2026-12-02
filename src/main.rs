@@ -1483,6 +1483,82 @@ async fn api_audit_list(
   Ok(Json(json!({ "verify": verify, "entries": entries })))
 }
 
+#[derive(serde::Deserialize)]
+struct AutoNestHttpRequest {
+  #[serde(default)]
+  tables: Vec<calc::NestedBedDto>,
+  #[serde(rename = "lockedColor", default)]
+  locked_color: Option<String>,
+  #[serde(default)]
+  candidates: Vec<calc::AutoNestCandidate>,
+}
+
+async fn api_auto_nest(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Json(req): Json<AutoNestHttpRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+  let (_, actor) = require_user(&st, &headers, None).map_err(|_| ApiError {
+    status: StatusCode::UNAUTHORIZED,
+    code: "UNAUTH",
+    message: "Authentication required".into(),
+  })?;
+  let result = calc::auto_nest_tables(
+    req.tables,
+    req.locked_color,
+    &req.candidates,
+    now_ms(),
+  );
+  {
+    let mut store = st.store.lock().unwrap();
+    if let Ok(serialized) = serde_json::to_string(&result) {
+      store.live_table_json = serialized;
+      save_store(&mut store);
+    }
+  }
+  broadcast_event(
+    &st.tx,
+    "table",
+    Some(&format!(
+      "{} auto-nested {} piece(s) across {} press bed(s).",
+      actor,
+      result.placed_count,
+      result.tables.len()
+    )),
+  );
+  Ok(Json(result))
+}
+
+async fn api_backup_now(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+  let (_, actor) = require_user(&st, &headers, None).map_err(|_| ApiError {
+    status: StatusCode::UNAUTHORIZED,
+    code: "UNAUTH",
+    message: "Authentication required".into(),
+  })?;
+  {
+    let store = st.store.lock().unwrap();
+    security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::ManageUsers,
+    )?;
+  }
+  let path = db::create_hot_backup()
+    .map_err(|e| ApiError::bad_request("BACKUP_FAILED", e))?;
+  security::audit::append_audit_event(
+    db::SQLITE_DB_FILE,
+    now_ms(),
+    &actor,
+    "SQLITE_BACKUP",
+    &path,
+    "Created transactional SQLite VACUUM INTO snapshot",
+  );
+  Ok(Json(json!({ "ok": true, "path": path })))
+}
+
 async fn run_axum_server() {
   let (tx, _) = broadcast::channel::<String>(128);
   let state = Arc::new(AppState {
@@ -1497,6 +1573,7 @@ async fn run_axum_server() {
   let sweep_state = Arc::clone(&state);
   tokio::spawn(async move {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
+    let _ = db::create_hot_backup();
     loop {
       tick.tick().await;
       let changed = {
@@ -1550,6 +1627,8 @@ async fn run_axum_server() {
     .route("/api/analytics", get(api_analytics))
     .route("/api/telemetry/ping", post(api_telemetry_ping))
     .route("/api/audit", get(api_audit_list))
+    .route("/api/nest/auto", post(api_auto_nest))
+    .route("/api/backup", post(api_backup_now))
     .with_state(state);
   if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:8080").await {
     println!("Thermo.TS Rust Server running at http://127.0.0.1:8080");
