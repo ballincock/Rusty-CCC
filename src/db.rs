@@ -125,6 +125,8 @@ pub struct JobRecord {
   #[serde(default)]
   pub color_verified: bool,
   #[serde(default)]
+  pub quote_price: f64,
+  #[serde(default)]
   pub status: JobStatus,
   #[serde(default)]
   pub pieces: Vec<PieceRecord>,
@@ -140,6 +142,8 @@ pub struct InventoryItem {
   pub quantity: f64,
   pub unit: String,
   pub min_threshold: f64,
+  #[serde(default)]
+  pub unit_cost: f64,
   #[serde(default)]
   pub notes: String,
   pub updated_at: String,
@@ -167,6 +171,8 @@ pub struct RunLogEntry {
   pub timestamp_ms: u64,
   #[serde(default)]
   pub operator: String,
+  #[serde(default)]
+  pub material_cost: f64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
