@@ -1,5 +1,5 @@
 use crate::db::{InventoryItem, JobRecord, PieceRecord};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize)]
 pub struct SupportBox {
@@ -586,5 +586,218 @@ pub fn deduct_run_materials(
     mdf_sheets_used,
     thermofoil_yards_used,
     low_stock_alerts,
+  }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct NestedPartDto {
+  pub id: String,
+  #[serde(rename = "jobId")]
+  pub job_id: i64,
+  #[serde(rename = "jobNum")]
+  pub job_num: String,
+  #[serde(rename = "pieceId")]
+  pub piece_id: i64,
+  pub color: String,
+  pub grain: bool,
+  pub vgrain: bool,
+  pub x: f64,
+  pub y: f64,
+  pub w: f64,
+  pub h: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct NestedBedDto {
+  pub num: usize,
+  pub placed: Vec<NestedPartDto>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct AutoNestCandidate {
+  #[serde(rename = "jobId")]
+  pub job_id: i64,
+  #[serde(rename = "jobNum")]
+  pub job_num: String,
+  #[serde(rename = "pieceId")]
+  pub piece_id: i64,
+  pub color: String,
+  pub w: f64,
+  pub h: f64,
+  pub rem: i64,
+  pub grain: bool,
+  pub vgrain: bool,
+}
+
+#[derive(Serialize)]
+pub struct AutoNestResult {
+  pub tables: Vec<NestedBedDto>,
+  #[serde(rename = "lockedColor")]
+  pub locked_color: Option<String>,
+  pub placed_count: usize,
+}
+
+fn bed_spot_valid(
+  placed: &[NestedPartDto],
+  x: f64,
+  y: f64,
+  w: f64,
+  h: f64,
+) -> bool {
+  const BED_W: f64 = 100.0;
+  const BED_H: f64 = 46.0;
+  const BORDER: f64 = 2.0;
+  const GAP: f64 = 1.0;
+
+  if x < BORDER - 0.001
+    || y < BORDER - 0.001
+    || x + w > BED_W - BORDER + 0.001
+    || y + h > BED_H - BORDER + 0.001
+  {
+    return false;
+  }
+  !placed.iter().any(|o| {
+    x < o.x + o.w + GAP - 0.001
+      && x + w + GAP - 0.001 > o.x
+      && y < o.y + o.h + GAP - 0.001
+      && y + h + GAP - 0.001 > o.y
+  })
+}
+
+fn find_bed_spot(
+  placed: &[NestedPartDto],
+  w: f64,
+  h: f64,
+) -> Option<(f64, f64)> {
+  const BED_W: f64 = 100.0;
+  const BED_H: f64 = 46.0;
+  const BORDER: f64 = 2.0;
+  const STEP: f64 = 0.25;
+
+  let mut y = BORDER;
+  while y <= BED_H - BORDER - h + 0.001 {
+    let mut x = BORDER;
+    while x <= BED_W - BORDER - w + 0.001 {
+      if bed_spot_valid(placed, x, y, w, h) {
+        return Some(((x * 4.0).round() / 4.0, (y * 4.0).round() / 4.0));
+      }
+      x += STEP;
+    }
+    y += STEP;
+  }
+  None
+}
+
+pub fn auto_nest_tables(
+  mut existing_tables: Vec<NestedBedDto>,
+  mut locked_color: Option<String>,
+  candidates: &[AutoNestCandidate],
+  now_ms: u64,
+) -> AutoNestResult {
+  let mut items: Vec<AutoNestCandidate> = Vec::new();
+  for c in candidates {
+    if c.rem <= 0 {
+      continue;
+    }
+    if locked_color.is_none() && !c.color.trim().is_empty() {
+      locked_color = Some(c.color.trim().to_string());
+    }
+    if let Some(ref lc) = locked_color {
+      if !lc.eq_ignore_ascii_case(c.color.trim()) {
+        continue;
+      }
+    }
+    for _ in 0..c.rem.min(500) {
+      items.push(c.clone());
+    }
+  }
+
+  items.sort_by(|a, b| {
+    let area_a = a.w * a.h;
+    let area_b = b.w * b.h;
+    area_b
+      .partial_cmp(&area_a)
+      .unwrap_or(std::cmp::Ordering::Equal)
+  });
+
+  let mut placed_count = 0usize;
+  for (idx, it) in items.into_iter().enumerate() {
+    let can_rotate = !it.grain || it.vgrain;
+    let mut placed_ok = false;
+
+    for bed in &mut existing_tables {
+      if let Some((x, y)) = find_bed_spot(&bed.placed, it.w, it.h) {
+        bed.placed.push(NestedPartDto {
+          id: format!("auto_{}_{}", now_ms, idx),
+          job_id: it.job_id,
+          job_num: it.job_num.clone(),
+          piece_id: it.piece_id,
+          color: it.color.clone(),
+          grain: it.grain,
+          vgrain: it.vgrain,
+          x,
+          y,
+          w: it.w,
+          h: it.h,
+        });
+        placed_ok = true;
+        placed_count += 1;
+        break;
+      }
+      if can_rotate {
+        if let Some((x, y)) = find_bed_spot(&bed.placed, it.h, it.w) {
+          bed.placed.push(NestedPartDto {
+            id: format!("auto_{}_{}", now_ms, idx),
+            job_id: it.job_id,
+            job_num: it.job_num.clone(),
+            piece_id: it.piece_id,
+            color: it.color.clone(),
+            grain: it.grain,
+            vgrain: it.vgrain,
+            x,
+            y,
+            w: it.h,
+            h: it.w,
+          });
+          placed_ok = true;
+          placed_count += 1;
+          break;
+        }
+      }
+    }
+
+    if !placed_ok {
+      let mut new_bed = NestedBedDto {
+        num: existing_tables.len() + 1,
+        placed: Vec::new(),
+      };
+      if let Some((x, y)) = find_bed_spot(&new_bed.placed, it.w, it.h) {
+        new_bed.placed.push(NestedPartDto {
+          id: format!("auto_{}_{}", now_ms, idx),
+          job_id: it.job_id,
+          job_num: it.job_num.clone(),
+          piece_id: it.piece_id,
+          color: it.color.clone(),
+          grain: it.grain,
+          vgrain: it.vgrain,
+          x,
+          y,
+          w: it.w,
+          h: it.h,
+        });
+        existing_tables.push(new_bed);
+        placed_count += 1;
+      }
+    }
+  }
+
+  for (i, b) in existing_tables.iter_mut().enumerate() {
+    b.num = i + 1;
+  }
+
+  AutoNestResult {
+    tables: existing_tables,
+    locked_color,
+    placed_count,
   }
 }
