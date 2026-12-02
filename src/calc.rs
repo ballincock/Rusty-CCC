@@ -247,7 +247,9 @@ fn esc_csv(v: &str) -> String {
 
 pub fn build_jobs_csv(jobs: &[JobRecord], status_filter: &str) -> String {
   let target = crate::db::JobStatus::from_filter(status_filter);
-  let mut out = String::from(
+  let est_rows: usize = jobs.iter().map(|j| j.pieces.len()).sum();
+  let mut out = String::with_capacity(140 + est_rows * 112);
+  out.push_str(
         "Job Number,Job Name,Status,Install Date,Thermo Ready,Color Verified,Width,Height,Qty,Completed,Color,Part Type,Slab,Handle\n",
     );
   for j in jobs.iter().filter(|j| {
@@ -286,25 +288,21 @@ pub fn build_jobs_csv(jobs: &[JobRecord], status_filter: &str) -> String {
 }
 
 pub fn build_inventory_csv(items: &[InventoryItem]) -> String {
-  let mut out = String::from(
-    "ID,Item Name,Category,Quantity,Unit,Min Alert Threshold,Low Stock,Notes\n",
-  );
+  let mut out = String::with_capacity(96 + items.len() * 96);
+  out.push_str("ID,Item Name,Category,Quantity,Unit,Min Threshold,Unit Cost,Total Value,Updated At\n");
   for it in items {
-    let low = if it.quantity <= it.min_threshold {
-      "YES"
-    } else {
-      "NO"
-    };
+    let total_val = ((it.quantity * it.unit_cost) * 100.0).round() / 100.0;
     out.push_str(&format!(
-      "{},{},{},{},{},{},{},{}\n",
+      "{},{},{},{},{},{},{:.2},{:.2},{}\n",
       it.id,
       esc_csv(&it.name),
       esc_csv(&it.category),
       it.quantity,
       esc_csv(&it.unit),
       it.min_threshold,
-      low,
-      esc_csv(&it.notes)
+      it.unit_cost,
+      total_val,
+      esc_csv(&it.updated_at)
     ));
   }
   out
@@ -342,6 +340,7 @@ pub struct ColorUsageStat {
   pub pieces_count: i64,
   pub sq_ft: f64,
   pub job_pct: f64,
+  pub cost_spent: f64,
 }
 
 #[derive(Serialize)]
@@ -353,6 +352,9 @@ pub struct AnalyticsReport {
   pub pieces_ran: i64,
   pub mdf_sq_ft: f64,
   pub thermofoil_yards: i64,
+  pub material_cost_ran: f64,
+  pub avg_cost_per_table: f64,
+  pub estimated_rework_loss: f64,
   pub go_backs: usize,
   pub go_backs_ccc: usize,
   pub service_calls: usize,
@@ -391,17 +393,24 @@ pub fn compute_analytics(
     std::collections::BTreeMap::new();
   let mut color_sqft: std::collections::BTreeMap<String, f64> =
     std::collections::BTreeMap::new();
+  let mut color_cost: std::collections::BTreeMap<String, f64> =
+    std::collections::BTreeMap::new();
+  let mut job_total_cost: std::collections::HashMap<i64, f64> =
+    std::collections::HashMap::new();
 
   let mut tables_ran: i64 = 0;
   let mut pieces_ran: i64 = 0;
   let mut mdf_sq_ft: f64 = 0.0;
+  let mut material_cost_ran: f64 = 0.0;
 
   for r in &store.run_logs {
+    *job_total_cost.entry(r.job_id).or_insert(0.0) += r.material_cost;
     if r.timestamp_ms >= cutoff {
       job_ids.insert(r.job_id);
       tables_ran += r.tables_count;
       pieces_ran += r.pieces_count;
       mdf_sq_ft += r.sq_ft;
+      material_cost_ran += r.material_cost;
       let c = r.color.trim();
       if !c.is_empty() {
         color_jobs
@@ -410,6 +419,7 @@ pub fn compute_analytics(
           .insert(r.job_id);
         *color_pieces.entry(c.to_string()).or_insert(0) += r.pieces_count;
         *color_sqft.entry(c.to_string()).or_insert(0.0) += r.sq_ft;
+        *color_cost.entry(c.to_string()).or_insert(0.0) += r.material_cost;
       }
     }
   }
@@ -433,12 +443,15 @@ pub fn compute_analytics(
       let jcnt = jset.len();
       let pct = ((jcnt as f64 / denom_jobs) * 1000.0).round() / 10.0;
       let sqft = ((*color_sqft.get(col).unwrap_or(&0.0)) * 10.0).round() / 10.0;
+      let cspent =
+        ((*color_cost.get(col).unwrap_or(&0.0)) * 100.0).round() / 100.0;
       ColorUsageStat {
         color: col.clone(),
         job_count: jcnt,
         pieces_count: *color_pieces.get(col).unwrap_or(&0),
         sq_ft: sqft,
         job_pct: pct,
+        cost_spent: cspent,
       }
     })
     .collect();
@@ -452,6 +465,13 @@ pub fn compute_analytics(
   let mut go_backs_ccc = 0usize;
   let mut service_calls = 0usize;
   let mut service_calls_ccc = 0usize;
+  let mut estimated_rework_loss = 0.0;
+
+  let avg_cost_per_table = if tables_ran > 0 {
+    ((material_cost_ran / (tables_ran as f64)) * 100.0).round() / 100.0
+  } else {
+    0.0
+  };
 
   for inc in &store.incidents {
     if inc.timestamp_ms >= cutoff {
@@ -466,6 +486,12 @@ pub fn compute_analytics(
           go_backs_ccc += 1;
         }
       }
+      let jcost = *job_total_cost.get(&inc.job_id).unwrap_or(&0.0);
+      estimated_rework_loss += if jcost > 0.0 {
+        jcost
+      } else {
+        avg_cost_per_table
+      };
     }
   }
 
@@ -507,6 +533,9 @@ pub fn compute_analytics(
     pieces_ran,
     mdf_sq_ft: (mdf_sq_ft * 100.0).round() / 100.0,
     thermofoil_yards: tables_ran * 3,
+    material_cost_ran: (material_cost_ran * 100.0).round() / 100.0,
+    avg_cost_per_table,
+    estimated_rework_loss: (estimated_rework_loss * 100.0).round() / 100.0,
     go_backs,
     go_backs_ccc,
     service_calls,
@@ -522,6 +551,7 @@ pub fn compute_analytics(
 pub struct ConsumptionSummary {
   pub mdf_sheets_used: f64,
   pub thermofoil_yards_used: f64,
+  pub total_cost_usd: f64,
   pub low_stock_alerts: Vec<String>,
 }
 
@@ -535,11 +565,13 @@ pub fn deduct_run_materials(
   let mdf_sheets_used = ((total_sq_ft / 32.0) * 100.0).round() / 100.0;
   let thermofoil_yards_used = (tables_ran.max(0) as f64) * 3.0;
   let mut low_stock_alerts = Vec::new();
+  let mut total_cost_usd = 0.0;
 
   if mdf_sheets_used > 0.0 {
     if let Some(mdf) = inventory.iter_mut().find(|i| {
       i.category.eq_ignore_ascii_case("MDF Sheets") && i.quantity > 0.0
     }) {
+      total_cost_usd += mdf_sheets_used * mdf.unit_cost.max(0.0);
       mdf.quantity =
         ((mdf.quantity - mdf_sheets_used).max(0.0) * 100.0).round() / 100.0;
       mdf.updated_at = today.to_string();
@@ -569,6 +601,7 @@ pub fn deduct_run_materials(
         } else {
           yds_for_color / 100.0
         };
+        total_cost_usd += deduct * roll.unit_cost.max(0.0);
         roll.quantity =
           ((roll.quantity - deduct).max(0.0) * 100.0).round() / 100.0;
         roll.updated_at = today.to_string();
@@ -585,6 +618,7 @@ pub fn deduct_run_materials(
   ConsumptionSummary {
     mdf_sheets_used,
     thermofoil_yards_used,
+    total_cost_usd: (total_cost_usd * 100.0).round() / 100.0,
     low_stock_alerts,
   }
 }
@@ -647,7 +681,7 @@ fn bed_spot_valid(
   const BED_W: f64 = 100.0;
   const BED_H: f64 = 46.0;
   const BORDER: f64 = 2.0;
-  const GAP: f64 = 1.0;
+  const GAP: f64 = 2.75;
 
   if x < BORDER - 0.001
     || y < BORDER - 0.001
@@ -799,5 +833,71 @@ pub fn auto_nest_tables(
     tables: existing_tables,
     locked_color,
     placed_count,
+  }
+}
+
+pub struct JobCostEstimate {
+  pub est_mdf_sheets: f64,
+  pub est_tables: f64,
+  pub est_thermofoil_yards: f64,
+  pub est_total_cost: f64,
+}
+
+pub fn estimate_job_material_cost(
+  job: &crate::db::JobRecord,
+  inventory: &[crate::db::InventoryItem],
+) -> JobCostEstimate {
+  const USABLE_BED_SQ_IN: f64 = (100.0 - 4.0) * (46.0 - 4.0);
+  let mut total_sq_ft = 0.0;
+  let mut color_sq_in: std::collections::BTreeMap<String, f64> =
+    std::collections::BTreeMap::new();
+
+  for p in &job.pieces {
+    let qty = p.quantity.max(0) as f64;
+    let area_sq_in = p.width * p.height * qty;
+    total_sq_ft += area_sq_in / 144.0;
+    let col = p.color.trim().to_string();
+    if !col.is_empty() && !col.to_ascii_lowercase().contains("paint") {
+      *color_sq_in.entry(col).or_insert(0.0) += area_sq_in;
+    }
+  }
+
+  let est_mdf_sheets = ((total_sq_ft / 32.0) * 100.0).round() / 100.0;
+  let mdf_unit_cost = inventory
+    .iter()
+    .find(|i| i.category.eq_ignore_ascii_case("MDF Sheets"))
+    .map(|i| i.unit_cost.max(0.0))
+    .unwrap_or(0.0);
+
+  let mut est_total_cost = est_mdf_sheets * mdf_unit_cost;
+  let mut est_tables = 0.0;
+
+  for (color, sq_in) in &color_sq_in {
+    let beds_for_color = (sq_in / (USABLE_BED_SQ_IN * 0.78)).ceil().max(1.0);
+    est_tables += beds_for_color;
+    let yds_needed = beds_for_color * 3.0;
+    let col_low = color.to_ascii_lowercase();
+
+    if let Some(roll) = inventory.iter().find(|i| {
+      i.category.eq_ignore_ascii_case("Thermofoil Rolls")
+        && !col_low.is_empty()
+        && (i.name.eq_ignore_ascii_case(color)
+          || i.name.to_ascii_lowercase().contains(&col_low))
+    }) {
+      let unit_low = roll.unit.to_ascii_lowercase();
+      let units_used = if unit_low.contains("yd") || unit_low.contains("yard") {
+        yds_needed
+      } else {
+        yds_needed / 100.0
+      };
+      est_total_cost += units_used * roll.unit_cost.max(0.0);
+    }
+  }
+
+  JobCostEstimate {
+    est_mdf_sheets,
+    est_tables,
+    est_thermofoil_yards: est_tables * 3.0,
+    est_total_cost: (est_total_cost * 100.0).round() / 100.0,
   }
 }
