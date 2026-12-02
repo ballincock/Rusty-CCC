@@ -2,7 +2,7 @@ const SCALE = 8.0,
 	BED_W = 100,
 	BED_H = 46,
 	BORDER = 2,
-	GAP = 2,
+	GAP = 2.75,
 	SNAP = 0.25;
 const snapQ = v => Math.round(v / SNAP) * SNAP;
 
@@ -159,13 +159,19 @@ function renderJobs() {
 		box = $('jobs-list');
 	if (!box) return;
 	box.innerHTML = '';
-	allJobs.filter(j => j.status === jobTab && (!q || j.job_name.toLowerCase().includes(q) || j.job_number.toLowerCase().includes(q))).forEach(j => {
-		box.appendChild(el('div', {
-			className: 'card',
-			style: `cursor:pointer;border-color:${selectedJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
-			onclick: () => loadJobDetail(j.id)
-		}, `<strong>${escHtml(j.job_name)} <span style="color:var(--gold)">#${escHtml(j.job_number)}</span></strong><div style="font-size:12px;color:#aaa;">Install: ${escHtml(j.installation_date || 'N/A')}</div>`));
-	});
+	allJobs
+		.filter(j => {
+			const matchTab = jobTab === 'active' ? isOpenStatus(j.status) : !isOpenStatus(j.status);
+			return matchTab && (!q || j.job_name.toLowerCase().includes(q) || j.job_number.toLowerCase().includes(q));
+		})
+		.forEach(j => {
+			const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
+			box.appendChild(el('div', {
+				className: 'card',
+				style: `cursor:pointer;border-color:${selectedJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
+				onclick: () => loadJobDetail(j.id)
+			}, `<strong>${escHtml(j.job_name)} <span style="color:var(--gold)">#${escHtml(j.job_number)}</span></strong>${reworkBadge}<div style="font-size:12px;color:#aaa;">Install: ${escHtml(j.installation_date || 'N/A')}</div>`));
+		});
 }
 
 async function loadJobDetail(id) {
@@ -194,6 +200,24 @@ async function loadJobDetail(id) {
 		' <span style="background:rgba(220,38,38,0.2);color:#ff8fa3;border:1px solid #dc2626;padding:2px 7px;border-radius:10px;font-size:11px;vertical-align:middle;">REWORK REQUIRED</span>' :
 		'';
 
+	const cs = selectedJob.cost_summary || {};
+	const qPrice = Number(selectedJob.quote_price || 0);
+	const estCost = Number(cs.est_total_cost || 0);
+	const matCost = Number(cs.material_cost || 0);
+	const profit = Number(cs.net_profit || 0);
+	const margin = Number(cs.margin_pct || 0);
+
+	const costBannerHtml = `
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin:10px 0;font-size:12.5px;">
+      <span>🛏 Beds Pressed: <strong style="color:var(--gold);">${cs.tables_pressed || 0}</strong> (${Number(cs.sq_ft_pressed || 0).toFixed(1)} sq ft)</span>
+      <span>📐 Est. Material: <strong style="color:#7dd3fc;">$${estCost.toFixed(2)}</strong> (${cs.est_mdf_sheets || 0} MDF • ${cs.est_thermofoil_yards || 0} yds)</span>
+      <span>💸 Actual Pressed Cost: <strong style="color:#ff8fa3;">$${matCost.toFixed(2)}</strong></span>
+      ${qPrice > 0
+        ? `<span>🧾 Quote: <strong style="color:#e5e7eb;">$${qPrice.toFixed(2)}</strong></span>
+           <span>📈 Net Margin: <strong style="color:${profit >= 0 ? 'var(--green)' : '#ff8fa3'};">$${profit.toFixed(2)} (${margin}%)</strong></span>`
+        : `<span style="color:#8b92a5;">Edit job to add Quote $ for live margin</span>`}
+    </div>`;
+
 	$('job-detail').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
       <h3 style="margin:0;color:var(--gold)">${escHtml(selectedJob.job_name)} (#${escHtml(selectedJob.job_number)})${reworkTag}</h3>
@@ -221,6 +245,7 @@ async function loadJobDetail(id) {
     </div>
 
     <p style="font-size:13px;color:#ccc;">Install: ${escHtml(selectedJob.installation_date || 'N/A')} | Thermo Ready: ${escHtml(selectedJob.thermofoil_ready_date || 'N/A')}</p>
+    ${costBannerHtml}
     <h4>Uncompleted Pieces</h4>${rem || '<span style="color:#888">None</span>'}
     <h4>Completed Pieces</h4>${done || '<span style="color:#888">None</span>'}
     <h4>Notes</h4>${notes || '<span style="color:#888">No notes</span>'}
@@ -269,14 +294,21 @@ async function saveNote(id) {
 	loadJobDetail(id);
 }
 
-function openJobModal(job) {
+async function openJobModal(job) {
 	editJobId = job ? job.id : null;
 	$('modal-title').textContent = job ? 'Edit Job #' + job.job_number : 'Create New Job';
 	$('m-name').value = job?.job_name || '';
 	$('m-num').value = job?.job_number || '';
 	$('m-inst').value = job?.installation_date || '';
 	$('m-therm').value = job?.thermofoil_ready_date || '';
+	if ($('m-quote')) $('m-quote').value = job?.quote_price || '';
 	$('m-paint').checked = !!job?.paintable_mdf;
+
+	const invRes = await apiFetch('/api/inventory', {
+		cache: 'no-store'
+	});
+	if (invRes.ok) allInventory = await invRes.json();
+
 	$('modal-rows').innerHTML = '';
 	if (job?.pieces?.length) job.pieces.forEach(p => addModalRow(p));
 	else addModalRow();
@@ -288,21 +320,43 @@ function addModalRow(p = {}) {
 	const isSlabInit = !isDrawInit && !!p.is_slab;
 	const isGrainInit = !!p.wood_grain;
 	const isVGrainInit = isGrainInit && !!p.vertical_grain;
+	const curCol = p.color || 'White';
+
+	const foilRolls = (allInventory || []).filter(
+		it => String(it.category || '').toLowerCase() === 'thermofoil rolls'
+	);
+	const rollOpts = foilRolls
+		.map(it => {
+			const sel = curCol.toLowerCase() === String(it.name || '').toLowerCase() ? 'selected' : '';
+			const costStr = Number(it.unit_cost) > 0 ? ` — $${Number(it.unit_cost).toFixed(2)}/${escHtml(it.unit)}` : '';
+			return `<option value="${escHtml(it.name)}" ${sel}>${escHtml(it.name)} (${it.quantity} ${escHtml(it.unit)}${costStr})</option>`;
+		})
+		.join('');
 
 	const r = el('div', {
 		className: 'm-row',
 		style: 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;'
 	}, `
-    <input type="number" step="0.001" placeholder="W" class="rw" style="width:70px" value="${escHtml(p.width || '')}">
-    <input type="number" step="0.001" placeholder="H" class="rh" style="width:70px" value="${escHtml(p.height || '')}">
-    <input type="number" placeholder="Qty" class="rq" style="width:55px" value="${Number(p.quantity || 1)}">
-    <input type="text" placeholder="Color" class="rc" style="width:90px" value="${escHtml(p.color || 'White')}">
+    <input type="number" step="0.001" placeholder="W" class="rw" style="width:68px" value="${escHtml(p.width || '')}">
+    <input type="number" step="0.001" placeholder="H" class="rh" style="width:68px" value="${escHtml(p.height || '')}">
+    <input type="number" placeholder="Qty" class="rq" style="width:52px" value="${Number(p.quantity || 1)}">
+    <select class="r-roll-pick" title="Optional: Pick from Shop Inventory Thermofoil Rolls" style="max-width:165px;background:#14161c;color:#7dd3fc;border:1px solid #3a4152;border-radius:5px;padding:5px 6px;font-size:12px;">
+      <option value="">-- Custom / Manual Color --</option>
+      ${rollOpts}
+    </select>
+    <input type="text" placeholder="Color" class="rc" style="width:105px" value="${escHtml(curCol)}">
     <label><input type="checkbox" class="r-hamp" ${p.is_hamper ? 'checked' : ''}> Hamper</label>
     <label><input type="checkbox" class="r-draw" ${isDrawInit ? 'checked' : ''} ${isSlabInit ? 'disabled' : ''}> Drawer</label>
     <label><input type="checkbox" class="r-slab" ${isSlabInit ? 'checked' : ''} ${isDrawInit ? 'disabled' : ''}> Slab</label>
     <label><input type="checkbox" class="r-grain" ${isGrainInit ? 'checked' : ''}> Grain</label>
     <label><input type="checkbox" class="r-vgrain" ${isVGrainInit ? 'checked' : ''} ${isGrainInit ? '' : 'disabled'}> V-Grain</label>
     <button class="btn" onclick="this.parentElement.remove()">✕</button>`);
+
+	const rollPick = r.querySelector('.r-roll-pick');
+	const colInput = r.querySelector('.rc');
+	rollPick.onchange = () => {
+		if (rollPick.value) colInput.value = rollPick.value;
+	};
 
 	const drawEl = r.querySelector('.r-draw');
 	const slabEl = r.querySelector('.r-slab');
@@ -362,6 +416,7 @@ async function submitJobModal() {
 		installation_date: $('m-inst').value.trim(),
 		thermofoil_ready_date: $('m-therm').value.trim(),
 		color_verified: true,
+		quote_price: parseFloat($('m-quote')?.value) || 0,
 		pieces
 	};
 
@@ -382,6 +437,7 @@ async function submitJobModal() {
 		cache: 'no-store'
 	})).json();
 	renderJobs();
+	if (editJobId && selectedJob?.id === editJobId) await loadJobDetail(editJobId);
 	showToast(editJobId ? 'Job updated!' : 'Job created!');
 }
 
@@ -951,29 +1007,46 @@ async function renderInventory() {
 	const cat = $('inv-cat')?.value || 'All';
 	box.innerHTML = '';
 
+	const totalValue = allInventory.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unit_cost) || 0), 0);
 	const filtered = allInventory.filter(it => {
 		const matchCat = cat === 'All' || String(it.category || '').toLowerCase() === cat.toLowerCase();
 		const matchQ = !q || it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q);
 		return matchCat && matchQ;
 	});
+	const filteredValue = filtered.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unit_cost) || 0), 0);
+
+	box.appendChild(el('div', {
+		style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin-bottom:10px;font-size:13px;'
+	}, `
+    <span>📦 Showing <strong>${filtered.length}</strong> SKU(s)</span>
+    <span>Filtered Value: <strong style="color:#7dd3fc;">$${filteredValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+    <span>Total Warehouse Valuation: <strong style="color:var(--green);font-size:14.5px;">$${totalValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+  `));
 
 	if (!filtered.length) {
-		box.innerHTML = '<div style="padding:12px;color:#888;font-size:13px;">No inventory items match the selected filter.</div>';
+		box.appendChild(el('div', {
+			style: 'padding:12px;color:#888;font-size:13px;'
+		}, 'No inventory items match the selected filter.'));
 		return;
 	}
 
 	filtered.forEach(it => {
 		const low = Number(it.quantity) <= Number(it.min_threshold);
+		const uCost = Number(it.unit_cost) || 0;
+		const rowVal = (Number(it.quantity) || 0) * uCost;
 		box.appendChild(el('div', {
 			className: 'card',
 			style: `border-color:${low ? '#ff6478' : '#2b303c'}`
 		}, `
-      <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div>
           <strong>${escHtml(it.name)}</strong> <span style="color:var(--gold)">[${escHtml(it.category)}]</span>
           ${low ? '<span style="color:#ff8fa3;font-weight:bold;margin-left:6px;">⚠ LOW STOCK</span>' : ''}
-          <div style="font-size:13px;color:#ccc;margin-top:3px;">Stock: <strong>${it.quantity} ${escHtml(it.unit)}</strong> (Alert at ≤ ${it.min_threshold})</div>
-          ${it.notes ? `<div style="font-size:12px;color:#888;">${escHtml(it.notes)}</div>` : ''}
+          <div style="font-size:13px;color:#ccc;margin-top:3px;">
+            Stock: <strong>${it.quantity} ${escHtml(it.unit)}</strong> (Alert at ≤ ${it.min_threshold})
+            • Unit Cost: <strong style="color:#7dd3fc;">$${uCost.toFixed(2)}</strong>
+            • Line Value: <strong style="color:var(--green);">$${rowVal.toFixed(2)}</strong>
+          </div>
         </div>
         <div style="display:flex;gap:6px;">
           <button class="btn" onclick="adjInv(${it.id},-1)">-1</button>
@@ -984,10 +1057,6 @@ async function renderInventory() {
 	});
 }
 
-function openInvForm() {
-	$('inv-form')?.classList.toggle('hidden');
-}
-
 async function saveInvItem() {
 	const payload = {
 		id: parseInt($('inv-id').value, 10) || null,
@@ -995,7 +1064,8 @@ async function saveInvItem() {
 		category: $('inv-fcat').value,
 		quantity: parseFloat($('inv-qty').value) || 0,
 		unit: $('inv-unit').value.trim() || 'rolls',
-		min_threshold: parseFloat($('inv-min').value) || 0
+		min_threshold: parseFloat($('inv-min').value) || 0,
+		unit_cost: parseFloat($('inv-cost')?.value) || 0
 	};
 	const res = await apiFetch('/api/inventory', {
 		method: 'POST',
@@ -1004,8 +1074,13 @@ async function saveInvItem() {
 	if (!res.ok) return showToast('Could not save inventory item.');
 	$('inv-id').value = '';
 	$('inv-name').value = '';
+	if ($('inv-cost')) $('inv-cost').value = '';
 	$('inv-form')?.classList.add('hidden');
 	await renderInventory();
+}
+
+function openInvForm() {
+	$('inv-form')?.classList.toggle('hidden');
 }
 
 async function adjInv(id, delta) {
@@ -1223,6 +1298,24 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
 			color: '#7dd3fc'
 		},
 		{
+			label: 'Total Material Cost Ran',
+			val: `$${Number(d.material_cost_ran || 0).toFixed(2)}`,
+			sub: 'MDF sheets + Thermofoil rolls consumed in period',
+			color: 'var(--green)'
+		},
+		{
+			label: 'Avg Cost per Pressed Table',
+			val: `$${Number(d.avg_cost_per_table || 0).toFixed(2)}`,
+			sub: 'Average material spend per 100" × 46" bed run',
+			color: '#7dd3fc'
+		},
+		{
+			label: 'Estimated Rework Loss',
+			val: `$${Number(d.estimated_rework_loss || 0).toFixed(2)}`,
+			sub: 'Material cost attributed to Go Backs & Service Calls',
+			color: '#ff8fa3'
+		},
+		{
 			label: 'Go Backs (All-Time Job Rate)',
 			val: `${d.go_backs} (${d.go_back_job_pct ?? 0}%)`,
 			sub: `${d.go_back_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.go_backs_ccc}`,
@@ -1252,7 +1345,7 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
           <div style="padding:9px 14px;border-bottom:1px solid #202430;">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;margin-bottom:4px;">
               <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${barCol};margin-right:6px;"></span><strong>${escHtml(c.color)}</strong></span>
-              <span style="color:${barCol};font-weight:700;">${c.job_pct}% of jobs <span style="color:#8b92a5;font-weight:400;">(${c.job_count} jobs • ${c.pieces_count} pcs • ${c.sq_ft} sq ft)</span></span>
+              <span style="color:${barCol};font-weight:700;">${c.job_pct}% of jobs <span style="color:#8b92a5;font-weight:400;">(${c.job_count} jobs • ${c.pieces_count} pcs • ${c.sq_ft} sq ft • $${Number(c.cost_spent || 0).toFixed(2)})</span></span>
             </div>
             <div style="height:6px;background:#14171f;border-radius:4px;overflow:hidden;">
               <div style="height:100%;width:${Math.min(100, c.job_pct)}%;background:${barCol};border-radius:4px;"></div>
@@ -1267,7 +1360,6 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
 
 	box.innerHTML = `
     <div style="max-width:840px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
-      <!-- Top Telemetry Strip -->
       <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;background:#14171f;border:1px solid #282d3c;border-radius:8px;padding:8px 14px;font-size:12px;color:#9ca3af;">
         <span>👁 Visits: <strong style="color:#e5e7eb;">${t.visits ?? 1}</strong></span>
         <span>⏱ Session: <strong style="color:var(--green);">${fmtDuration(thisSessionSecs)}</strong></span>
@@ -1275,7 +1367,6 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
         <span>🟢 Active Devices: <strong style="color:var(--gold);">${t.active_sessions ?? 1}</strong></span>
       </div>
 
-      <!-- Visual Quality & Rework Ratio Bar (All Jobs Past & Present) -->
       <div class="card" style="padding:14px 16px;border-color:#34394a;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
           <strong style="font-size:12.5px;color:var(--gold);text-transform:uppercase;letter-spacing:0.5px;">All-Time Job Quality &amp; Rework Ratio (${d.total_all_time_jobs ?? 0} Total Jobs)</strong>
@@ -1293,16 +1384,14 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
         </div>
       </div>
 
-      <!-- Main Structured Metrics List -->
       <div class="card" style="padding:0;overflow:hidden;border-color:#34394a;">
         <div style="padding:10px 16px;background:#161922;border-bottom:1px solid #2c3140;display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:var(--gold);text-transform:uppercase;">Production &amp; Quality List</span>
+          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:var(--gold);text-transform:uppercase;">Production &amp; Financial Telemetry</span>
           <span style="font-size:11.5px;color:#8b92a5;">${t.active_jobs ?? 0} Active • ${t.completed_jobs ?? 0} Completed</span>
         </div>
         ${listRows}
       </div>
 
-      <!-- Interactive Thermofoil Color % Share Donut + Scrollable Bar List -->
       <div class="card" style="padding:14px 16px;border-color:#34394a;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
           <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:#7dd3fc;text-transform:uppercase;">Thermofoil Usage % Relative to Jobs Ran (${breakdown.length} Colors)</span>
@@ -1318,7 +1407,7 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
     </div>`;
 }
 
-const bedTimers = new Map(); 
+const bedTimers = new Map();
 
 function playTimerChime() {
 	try {
@@ -1406,6 +1495,101 @@ async function autoNestRemaining() {
 	await reloadTplJobPieces(tplJob.id);
 	renderTplBeds();
 	showToast(`Auto-nested ${data.placed_count} piece(s) across ${tables.length} press bed(s).`);
+}
+
+async function openAdminConsole() {
+	const modal = $('admin-modal');
+	const body = $('admin-console-body');
+	if (!modal || !body) return;
+	modal.classList.remove('hidden');
+	body.innerHTML = '<div style="padding:16px;color:#aaa;">Verifying SHA-256 audit hash chain...</div>';
+
+	const [auditRes, usersRes] = await Promise.all([
+		apiFetch('/api/audit', {
+			cache: 'no-store'
+		}),
+		apiFetch('/api/admin/users', {
+			cache: 'no-store'
+		})
+	]);
+
+	if (!auditRes.ok || !usersRes.ok) {
+		body.innerHTML = '<div style="padding:16px;color:#ff8fa3;">Admin access required to view the Security &amp; Audit Console.</div>';
+		return;
+	}
+
+	const auditData = await auditRes.json();
+	const users = await usersRes.json();
+	const v = auditData.verify || {};
+	const entries = Array.isArray(auditData.entries) ? auditData.entries : [];
+
+	const chainBanner = v.valid ?
+		`<div style="padding:10px 14px;border-radius:8px;background:rgba(74,222,128,0.12);border:1px solid var(--green);color:var(--green);margin-bottom:12px;font-size:13px;">
+         ✓ <strong>SHA-256 Audit Chain Verified:</strong> ${v.total_entries} immutable entries • Head Hash: <code style="font-size:11px;color:#e5e7eb;">${escHtml(String(v.head_hash || '').slice(0, 24))}…</code>
+       </div>` :
+		`<div style="padding:10px 14px;border-radius:8px;background:rgba(220,38,38,0.2);border:1px solid #dc2626;color:#ff8fa3;margin-bottom:12px;font-size:13px;">
+         ⚠ <strong>AUDIT CHAIN TAMPER ALERT:</strong> Verification failed at sequence #${v.broken_at_seq ?? '?'}!
+       </div>`;
+
+	const userRows = users.map(u => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #232734;font-size:13px;">
+      <div><strong>${escHtml(u.username)}</strong> <span style="color:#888;font-size:11px;">(Joined ${escHtml(u.created_at)})</span></div>
+      <select onchange="setOperatorRole('${escHtml(u.username)}', this.value)" style="background:#14161c;color:#fff;border:1px solid #4a5060;border-radius:5px;padding:4px 8px;">
+        <option value="operator" ${u.role === 'operator' ? 'selected' : ''}>Operator</option>
+        <option value="lead" ${u.role === 'lead' ? 'selected' : ''}>Lead</option>
+        <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
+      </select>
+    </div>`).join('');
+
+	const auditRows = entries.length ?
+		entries.map(e => `
+        <div style="padding:8px 12px;border-bottom:1px solid #202430;font-size:12px;">
+          <div style="display:flex;justify-content:space-between;color:var(--gold);">
+            <span><strong>#${e.seq} ${escHtml(e.action)}</strong> • ${escHtml(e.target)}</span>
+            <span style="color:#8b92a5;">${new Date(e.timestamp_ms).toLocaleString()} • by <strong>${escHtml(e.actor)}</strong></span>
+          </div>
+          <div style="color:#d1d5db;margin-top:2px;">${escHtml(e.details)}</div>
+          <div style="color:#6b7280;font-size:10.5px;font-family:monospace;margin-top:2px;">SHA-256: ${escHtml(e.entry_hash)}</div>
+        </div>`).join('') :
+		'<div style="padding:12px;color:#777;font-size:12px;">No audit events recorded yet.</div>';
+
+	body.innerHTML = `
+    ${chainBanner}
+    <div class="card" style="padding:0;margin-bottom:12px;overflow:hidden;">
+      <div style="padding:8px 12px;background:#161922;border-bottom:1px solid #2c3140;font-size:12px;font-weight:700;color:var(--gold);text-transform:uppercase;">Operator Roles (RBAC)</div>
+      ${userRows}
+    </div>
+    <div class="card" style="padding:0;overflow:hidden;">
+      <div style="padding:8px 12px;background:#161922;border-bottom:1px solid #2c3140;font-size:12px;font-weight:700;color:#7dd3fc;text-transform:uppercase;">Recent Cryptographic Audit Log (Last 100)</div>
+      <div style="max-height:280px;overflow-y:auto;">${auditRows}</div>
+    </div>`;
+}
+
+async function setOperatorRole(username, role) {
+	const res = await apiFetch('/api/admin/users/role', {
+		method: 'POST',
+		body: {
+			username,
+			role
+		}
+	});
+	const d = await res.json().catch(() => ({}));
+	if (!res.ok) {
+		showToast(d.error || 'Could not update role.');
+		return openAdminConsole();
+	}
+	showToast(`Updated ${username} to ${role.toUpperCase()}.`);
+	await openAdminConsole();
+}
+
+async function triggerHotBackup() {
+	const res = await apiFetch('/api/backup', {
+		method: 'POST'
+	});
+	const d = await res.json().catch(() => ({}));
+	if (!res.ok) return showToast(d.error || 'Backup failed.');
+	showToast(`SQLite Hot Backup saved: ${d.path}`);
+	await openAdminConsole();
 }
 
 window.bootWorkshop = async function() {
