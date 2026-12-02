@@ -78,9 +78,11 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
     <div style="background:var(--panel); border:2px solid var(--gold); border-radius:12px; padding:2.5rem 3rem; width:460px; text-align:center;">
       <h1 style="margin:0 0 6px;">Rusty(CCC)</h1>
       <p style="color:var(--gold); margin:0 0 12px;"></p>
-      <div style="margin-bottom:18px; color:var(--green); font-size:13px;"> Signed in as <strong id="active-operator">-</strong> • <button class="btn" style="padding:3px 10px; font-size:12px; margin-left:4px;" onclick="logoutUser()">Logout</button>
-        <button class="btn" style="padding:3px 10px; font-size:12px; margin-left:4px;" onclick="toggleSessions()">Active Sessions</button>
-        <div id="sessions-box" class="hidden" style="margin-top:12px; margin-bottom:16px; text-align:left; background:#14161c; border:1px solid var(--gold); border-radius:8px; padding:10px;"></div>
+            <div style="margin-bottom:18px; color:var(--green); font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; flex-wrap:wrap;">
+        <span>Signed in as <strong id="active-operator">-</strong></span>
+        <span>•</span>
+        <button id="reorder-bell-btn" class="btn" style="padding:3px 10px; font-size:12px; border-color:#f59e0b; color:#fcd34d;" onclick="toggleReorderAlerts()">🔔 Alerts (0)</button>
+        <button class="btn" style="padding:3px 10px; font-size:12px;" onclick="logoutUser()">Logout</button>
       </div>
       <div style="display:flex; flex-direction:column; gap:12px;">
         <button class="btn-primary" style="padding:14px; font-size:15px;" onclick="nav('jobs')">Manage Jobs (Create / Edit / Track) →</button>
@@ -203,7 +205,13 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
           <option>Hardware & Hinges</option>
         </select>
         <input type="number" step="0.5" id="inv-qty" placeholder="Qty" style="width:80px;">
-        <input type="text" id="inv-unit" placeholder="Unit (rolls/sheets)" style="width:110px;">
+        <select id="inv-unit" style="width:110px;">
+        <option value="rolls">Rolls (100 yd)</option>
+        <option value="yards">Yards (yd)</option>
+        <option value="sheets">Sheets</option>
+        <option value="gal">Gallons</option>
+        <option value="pcs">Pieces</option>
+        </select>
         <input type="number" step="0.5" id="inv-min" placeholder="Min Alert" style="width:90px;">
         <input type="number" step="0.01" id="inv-cost" placeholder="$ Unit Cost (e.g. 185.00)" style="width:155px;">
         <input type="text" id="inv-notes" placeholder="Notes / SKU" style="flex:1;">
@@ -265,6 +273,18 @@ button,.btn,.btn-primary,input,select{min-height:38px;font-size:14px!important}
       </div>
     </div>
     <div id="admin-console-body" style="overflow-y:auto;flex:1;padding-right:4px;"></div>
+  </div>
+</div>
+<div id="reorder-alerts-modal" class="modal-bg hidden">
+  <div class="modal-card" style="width:620px;max-width:94vw;max-height:80vh;display:flex;flex-direction:column;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <h3 style="margin:0;color:#fcd34d;">🔔 Low-Stock &amp; Roll Reorder Alerts</h3>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" onclick="ackReorderAlerts()">✓ Mark All Read</button>
+        <button class="btn" onclick="$('reorder-alerts-modal').classList.add('hidden')">✕</button>
+      </div>
+    </div>
+    <div id="reorder-alerts-list" style="overflow-y:auto;flex:1;"></div>
   </div>
 </div>
   <script src="/js/auth.js?v=1"></script>
