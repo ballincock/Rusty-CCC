@@ -47,7 +47,7 @@ pub fn round_half(v: f64) -> f64 {
 }
 
 pub fn sup_span(r: f64) -> f64 {
-  (((r - 0.5) * 2.0).round() / 2.0).max(6.0)
+  (((r - 0.5) * 2.0).round() / 2.0).max(2.0)
 }
 
 pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
@@ -571,14 +571,17 @@ pub fn deduct_run_materials(
     if let Some(mdf) = inventory.iter_mut().find(|i| {
       i.category.eq_ignore_ascii_case("MDF Sheets") && i.quantity > 0.0
     }) {
+      if mdf.initial_quantity <= 0.0 {
+        mdf.initial_quantity = mdf.quantity;
+      }
       total_cost_usd += mdf_sheets_used * mdf.unit_cost.max(0.0);
       mdf.quantity =
         ((mdf.quantity - mdf_sheets_used).max(0.0) * 100.0).round() / 100.0;
       mdf.updated_at = today.to_string();
       if mdf.min_threshold > 0.0 && mdf.quantity <= mdf.min_threshold {
         low_stock_alerts.push(format!(
-          "LOW STOCK: {} is down to {} {} (min {})",
-          mdf.name, mdf.quantity, mdf.unit, mdf.min_threshold
+          "REORDER MDF: {} down to {} {} (reorder point: {} {})",
+          mdf.name, mdf.quantity, mdf.unit, mdf.min_threshold, mdf.unit
         ));
       }
     }
@@ -593,10 +596,15 @@ pub fn deduct_run_materials(
       if let Some(roll) = inventory.iter_mut().find(|i| {
         i.category.eq_ignore_ascii_case("Thermofoil Rolls")
           && !col_low.is_empty()
-          && i.name.to_ascii_lowercase().contains(&col_low)
+          && (i.name.eq_ignore_ascii_case(color)
+            || i.name.to_ascii_lowercase().contains(&col_low))
       }) {
+        if roll.initial_quantity <= 0.0 {
+          roll.initial_quantity = roll.quantity;
+        }
         let unit_low = roll.unit.to_ascii_lowercase();
-        let deduct = if unit_low.contains("yd") || unit_low.contains("yard") {
+        let is_yards = unit_low.contains("yd") || unit_low.contains("yard");
+        let deduct = if is_yards {
           yds_for_color
         } else {
           yds_for_color / 100.0
@@ -605,11 +613,29 @@ pub fn deduct_run_materials(
         roll.quantity =
           ((roll.quantity - deduct).max(0.0) * 100.0).round() / 100.0;
         roll.updated_at = today.to_string();
+
+        let init_yds = if is_yards {
+          roll.initial_quantity
+        } else {
+          roll.initial_quantity * 100.0
+        };
+        let rem_yds = if is_yards {
+          roll.quantity
+        } else {
+          roll.quantity * 100.0
+        };
+        let spent_yds = ((init_yds - rem_yds).max(0.0) * 10.0).round() / 10.0;
+        let pct_left = if init_yds > 0.0 {
+          ((rem_yds / init_yds) * 100.0).round()
+        } else {
+          0.0
+        };
+
         if roll.min_threshold > 0.0 && roll.quantity <= roll.min_threshold {
           low_stock_alerts.push(format!(
-            "LOW STOCK: {} is down to {} {} (min {})",
-            roll.name, roll.quantity, roll.unit, roll.min_threshold
-          ));
+                        "REORDER ROLL: {} — {} {} left ({:.0}% of full roll • {:.1} yds spent since full; reorder alert at {} {})",
+                        roll.name, roll.quantity, roll.unit, pct_left, spent_yds, roll.min_threshold, roll.unit
+                    ));
         }
       }
     }
@@ -858,7 +884,8 @@ pub fn estimate_job_material_cost(
     total_sq_ft += area_sq_in / 144.0;
     let col = p.color.trim().to_string();
     if !col.is_empty() && !col.to_ascii_lowercase().contains("paint") {
-      *color_sq_in.entry(col).or_insert(0.0) += area_sq_in;
+      let padded_area = (p.width + 2.0) * (p.height + 2.0) * qty;
+      *color_sq_in.entry(col).or_insert(0.0) += padded_area;
     }
   }
 
@@ -872,8 +899,9 @@ pub fn estimate_job_material_cost(
   let mut est_total_cost = est_mdf_sheets * mdf_unit_cost;
   let mut est_tables = 0.0;
 
-  for (color, sq_in) in &color_sq_in {
-    let beds_for_color = (sq_in / (USABLE_BED_SQ_IN * 0.78)).ceil().max(1.0);
+  for (color, padded_sq_in) in &color_sq_in {
+    let beds_for_color =
+      (padded_sq_in / (USABLE_BED_SQ_IN * 0.85)).ceil().max(1.0);
     est_tables += beds_for_color;
     let yds_needed = beds_for_color * 3.0;
     let col_low = color.to_ascii_lowercase();
