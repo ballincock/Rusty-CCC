@@ -1,60 +1,60 @@
 const SCALE = 8.0,
-	BED_W = 100,
-	BED_H = 46,
-	BORDER = 2,
-	GAP = 2.75,
-	SNAP = 0.25;
+    BED_W = 100,
+    BED_H = 46,
+    BORDER = 2,
+    GAP = 2.75,
+    SNAP = 0.25;
 const snapQ = v => Math.round(v / SNAP) * SNAP;
 
 window.evtSource = null;
 let suppressSse = false,
-	currentView = 'hub',
-	allJobs = [],
-	allInventory = [];
+    currentView = 'hub',
+    allJobs = [],
+    allInventory = [];
 let jobTab = 'active',
-	selectedJob = null,
-	editJobId = null;
+    selectedJob = null,
+    editJobId = null;
 let tplJob = null,
-	tplPieces = new Map(),
-	tables = [],
-	lockedColor = null,
-	dragState = null;
+    tplPieces = new Map(),
+    tables = [],
+    lockedColor = null,
+    dragState = null;
 let hingeJob = null,
-	handleMM = 128,
-	isCustomMM = false;
+    handleMM = 128,
+    isCustomMM = false;
 let chatOpen = false,
-	activeChatPeer = 'ALL';
+    activeChatPeer = 'ALL';
 
 async function downloadServerCsv(path, filename) {
-	const res = await apiFetch(path);
-	if (!res.ok) return showToast('Export failed.');
-	const blob = await res.blob();
-	const a = el('a', {
-		href: URL.createObjectURL(blob),
-		download: filename
-	});
-	a.click();
+    const res = await apiFetch(path);
+    if (!res.ok) return showToast('Export failed.');
+    const blob = await res.blob();
+    const a = el('a', {
+        href: URL.createObjectURL(blob),
+        download: filename
+    });
+    a.click();
 }
 
 async function toggleSessions() {
-	$('sessions-box').classList.toggle('hidden');
-	if (!$('sessions-box').classList.contains('hidden')) await renderSessions();
+    $('sessions-box').classList.toggle('hidden');
+    if (!$('sessions-box').classList.contains('hidden')) await renderSessions();
 }
 
 window.renderSessions = async function() {
-	const box = $('sessions-box');
-	if (!box) return;
-	box.innerHTML = '<span style="color:#aaa;font-size:12px;">Loading active sessions...</span>';
-	const res = await apiFetch('/api/auth/sessions', {
-		cache: 'no-store'
-	});
-	if (!res.ok) {
-		box.innerHTML = '<span style="color:#ff8fa3;font-size:12px;">Could not load sessions.</span>';
-		return;
-	}
-	const list = await res.json();
-	const hasOthers = list.some(s => !s.current);
-	const rows = list.map(s => `
+    const box = $('sessions-box');
+    if (!box) return;
+    box.innerHTML = '<span style="color:#aaa;font-size:12px;">Loading active sessions...</span>';
+    const res = await apiFetch('/api/auth/sessions', {
+        cache: 'no-store'
+    });
+    if (!res.ok) {
+        box.innerHTML = '<span style="color:#ff8fa3;font-size:12px;">Could not load sessions.</span>';
+        return;
+    }
+    const list = await res.json();
+    const hasOthers = list.some(s => !s.current);
+    const rows = list.map(s => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid #2b303c;font-size:12px;">
       <span>
         <strong style="color:var(--gold);">${escHtml(s.username)}</strong> — ${escHtml(s.device)} (${escHtml(s.ip)}) • ${s.minsAgo}m ago
@@ -63,7 +63,7 @@ window.renderSessions = async function() {
       ${s.current ? '' : `<button class="btn" style="padding:2px 8px;font-size:11px;border-color:#ff6478;color:#ff8fa3;" onclick="revokeSess('${escHtml(s.id)}', false)">Revoke</button>`}
     </div>`).join('');
 
-	box.innerHTML = `
+    box.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid var(--gold);">
       <strong style="color:var(--gold);font-size:13px;">Active Logged-In Sessions (${list.length})</strong>
       ${hasOthers ? `<button class="btn" style="padding:2px 8px;font-size:11px;border-color:#ff6478;color:#ff8fa3;" onclick="revokeSess('', true)">Revoke All Others</button>` : ''}
@@ -72,142 +72,142 @@ window.renderSessions = async function() {
 };
 
 async function revokeSess(id, allOthers) {
-	await apiFetch('/api/auth/revoke', {
-		method: 'POST',
-		body: `id=${encodeURIComponent(id)}&allOthers=${allOthers ? '1' : '0'}`
-	});
-	await window.renderSessions();
+    await apiFetch('/api/auth/revoke', {
+        method: 'POST',
+        body: `id=${encodeURIComponent(id)}&allOthers=${allOthers ? '1' : '0'}`
+    });
+    await window.renderSessions();
 }
 
 function toggleChatDrawer(forceState) {
-	chatOpen = typeof forceState === 'boolean' ? forceState : !chatOpen;
-	$('chat-drawer')?.classList.toggle('hidden', !chatOpen);
-	if (chatOpen) {
-		renderChat(true);
-		setTimeout(() => $('chat-input')?.focus(), 50);
-	}
+    chatOpen = typeof forceState === 'boolean' ? forceState : !chatOpen;
+    $('chat-drawer')?.classList.toggle('hidden', !chatOpen);
+    if (chatOpen) {
+        renderChat(true);
+        setTimeout(() => $('chat-input')?.focus(), 50);
+    }
 }
 
 function selectChatPeer(peer) {
-	activeChatPeer = peer;
-	renderChat(true);
+    activeChatPeer = peer;
+    renderChat(true);
 }
 
 async function renderChat(markRead = false) {
-	if (!authToken) return;
-	const res = await apiFetch('/api/chat', {
-		cache: 'no-store'
-	});
-	if (!res.ok) return;
-	const {
-		me = '', users = [], messages = []
-	} = await res.json();
-	const unread = messages.filter(m => !m.readByMe && m.username !== me).length;
-	if ($('chat-fab-lbl')) $('chat-fab-lbl').innerHTML = unread > 0 ? `Shop Chat <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#e5c07b;margin-left:4px;"></span> (${unread})` : 'Shop Chat';
+    if (!authToken) return;
+    const res = await apiFetch('/api/chat', {
+        cache: 'no-store'
+    });
+    if (!res.ok) return;
+    const {
+        me = '', users = [], messages = []
+    } = await res.json();
+    const unread = messages.filter(m => !m.readByMe && m.username !== me).length;
+    if ($('chat-fab-lbl')) $('chat-fab-lbl').innerHTML = unread > 0 ? `Shop Chat <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#e5c07b;margin-left:4px;"></span> (${unread})` : 'Shop Chat';
 
-	const roster = $('chat-roster'),
-		feed = $('chat-feed');
-	if (!roster || !feed) return;
-	const allUnread = messages.some(m => m.recipient === 'ALL' && !m.readByMe && m.username !== me);
-	roster.innerHTML = `<button class="${activeChatPeer === 'ALL' ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('ALL')">Shop Floor ${allUnread ? '<span style="color:#e5c07b;">●</span>' : ''}</button>` +
-		users.filter(u => u.username !== me).map(u => {
-			const dot = `<span style="color:${u.online ? '#4ade80' : '#6b7280'};">●</span>`;
-			const uDot = messages.some(m => m.recipient === me && m.username === u.username && !m.readByMe) ? ' <span style="color:#e5c07b;">●</span>' : '';
-			return `<button class="${activeChatPeer === u.username ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('${escHtml(u.username)}')">${dot} ${escHtml(u.username)}${uDot}</button>`;
-		}).join('');
+    const roster = $('chat-roster'),
+        feed = $('chat-feed');
+    if (!roster || !feed) return;
+    const allUnread = messages.some(m => m.recipient === 'ALL' && !m.readByMe && m.username !== me);
+    roster.innerHTML = `<button class="${activeChatPeer === 'ALL' ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('ALL')">Shop Floor ${allUnread ? '<span style="color:#e5c07b;">●</span>' : ''}</button>` +
+        users.filter(u => u.username !== me).map(u => {
+            const dot = `<span style="color:${u.online ? '#4ade80' : '#6b7280'};">●</span>`;
+            const uDot = messages.some(m => m.recipient === me && m.username === u.username && !m.readByMe) ? ' <span style="color:#e5c07b;">●</span>' : '';
+            return `<button class="${activeChatPeer === u.username ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('${escHtml(u.username)}')">${dot} ${escHtml(u.username)}${uDot}</button>`;
+        }).join('');
 
-	if ($('chat-thread-title')) $('chat-thread-title').textContent = activeChatPeer === 'ALL' ? '💬 Shop Floor (All)' : `💬 Direct: ${activeChatPeer}`;
-	const thread = messages.filter(m => activeChatPeer === 'ALL' ? m.recipient === 'ALL' : (m.recipient !== 'ALL' && ((m.username === me && m.recipient === activeChatPeer) || (m.username === activeChatPeer && m.recipient === me))));
-	feed.innerHTML = thread.length ? thread.map(m => {
-		const mine = m.username === me;
-		const rcpt = mine ? ` <span style="font-size:10px;color:${m.seen ? '#4ade80' : '#888'};">${m.seen ? '✓✓' : '✓'}</span>` : '';
-		return `<div style="font-size:13px;text-align:${mine ? 'right' : 'left'};"><div><strong style="color:${mine ? 'var(--gold)' : 'var(--green)'};">${escHtml(m.username)}</strong> <span style="color:#777;font-size:10px;">${escHtml(m.created_at)}</span>${rcpt}</div><div style="display:inline-block;background:${mine ? '#3a1d28' : '#232733'};padding:5px 9px;border-radius:8px;margin-top:2px;max-width:85%;text-align:left;word-break:break-word;">${escHtml(m.message)}</div></div>`;
-	}).join('') : '<span style="color:#777;font-size:12px;">No messages yet.</span>';
-	feed.scrollTop = feed.scrollHeight;
-	if (chatOpen && (markRead || thread.some(m => !m.readByMe && m.username !== me))) {
-		await apiFetch('/api/chat/read', {
-			method: 'POST',
-			body: 'peer=' + encodeURIComponent(activeChatPeer)
-		});
-	}
+    if ($('chat-thread-title')) $('chat-thread-title').textContent = activeChatPeer === 'ALL' ? '💬 Shop Floor (All)' : `💬 Direct: ${activeChatPeer}`;
+    const thread = messages.filter(m => activeChatPeer === 'ALL' ? m.recipient === 'ALL' : (m.recipient !== 'ALL' && ((m.username === me && m.recipient === activeChatPeer) || (m.username === activeChatPeer && m.recipient === me))));
+    feed.innerHTML = thread.length ? thread.map(m => {
+        const mine = m.username === me;
+        const rcpt = mine ? ` <span style="font-size:10px;color:${m.seen ? '#4ade80' : '#888'};">${m.seen ? '✓✓' : '✓'}</span>` : '';
+        return `<div style="font-size:13px;text-align:${mine ? 'right' : 'left'};"><div><strong style="color:${mine ? 'var(--gold)' : 'var(--green)'};">${escHtml(m.username)}</strong> <span style="color:#777;font-size:10px;">${escHtml(m.created_at)}</span>${rcpt}</div><div style="display:inline-block;background:${mine ? '#3a1d28' : '#232733'};padding:5px 9px;border-radius:8px;margin-top:2px;max-width:85%;text-align:left;word-break:break-word;">${escHtml(m.message)}</div></div>`;
+    }).join('') : '<span style="color:#777;font-size:12px;">No messages yet.</span>';
+    feed.scrollTop = feed.scrollHeight;
+    if (chatOpen && (markRead || thread.some(m => !m.readByMe && m.username !== me))) {
+        await apiFetch('/api/chat/read', {
+            method: 'POST',
+            body: 'peer=' + encodeURIComponent(activeChatPeer)
+        });
+    }
 }
 
 const isOpenStatus = st => st === 'active' || st === 'rework_required';
 
 async function sendChat() {
-	const inp = $('chat-input');
-	if (!inp) return;
-	const msg = inp.value.trim();
-	if (!msg) return;
-	inp.value = '';
-	const res = await apiFetch('/api/chat', {
-		method: 'POST',
-		body: {
-			message: msg,
-			recipient: activeChatPeer
-		}
-	});
-	if (!res.ok) {
-		const d = await res.json().catch(() => ({}));
-		return showToast(d.error || 'Could not send chat message.');
-	}
-	await renderChat(true);
+    const inp = $('chat-input');
+    if (!inp) return;
+    const msg = inp.value.trim();
+    if (!msg) return;
+    inp.value = '';
+    const res = await apiFetch('/api/chat', {
+        method: 'POST',
+        body: {
+            message: msg,
+            recipient: activeChatPeer
+        }
+    });
+    if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        return showToast(d.error || 'Could not send chat message.');
+    }
+    await renderChat(true);
 }
 
 function renderJobs() {
-	const q = ($('job-search')?.value || '').trim().toLowerCase(),
-		box = $('jobs-list');
-	if (!box) return;
-	box.innerHTML = '';
-	allJobs
-		.filter(j => {
-			const matchTab = jobTab === 'active' ? isOpenStatus(j.status) : !isOpenStatus(j.status);
-			return matchTab && (!q || j.job_name.toLowerCase().includes(q) || j.job_number.toLowerCase().includes(q));
-		})
-		.forEach(j => {
-			const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-			box.appendChild(el('div', {
-				className: 'card',
-				style: `cursor:pointer;border-color:${selectedJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
-				onclick: () => loadJobDetail(j.id)
-			}, `<strong>${escHtml(j.job_name)} <span style="color:var(--gold)">#${escHtml(j.job_number)}</span></strong>${reworkBadge}<div style="font-size:12px;color:#aaa;">Install: ${escHtml(j.installation_date || 'N/A')}</div>`));
-		});
+    const q = ($('job-search')?.value || '').trim().toLowerCase(),
+        box = $('jobs-list');
+    if (!box) return;
+    box.innerHTML = '';
+    allJobs
+        .filter(j => {
+            const matchTab = jobTab === 'active' ? isOpenStatus(j.status) : !isOpenStatus(j.status);
+            return matchTab && (!q || j.job_name.toLowerCase().includes(q) || j.job_number.toLowerCase().includes(q));
+        })
+        .forEach(j => {
+            const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
+            box.appendChild(el('div', {
+                className: 'card',
+                style: `cursor:pointer;border-color:${selectedJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
+                onclick: () => loadJobDetail(j.id)
+            }, `<strong>${escHtml(j.job_name)} <span style="color:var(--gold)">#${escHtml(j.job_number)}</span></strong>${reworkBadge}<div style="font-size:12px;color:#aaa;">Install: ${escHtml(j.installation_date || 'N/A')}</div>`));
+        });
 }
 
 async function loadJobDetail(id) {
-	const res = await apiFetch(`/api/jobs/${id}`, {
-		cache: 'no-store'
-	});
-	if (!res.ok) return;
-	selectedJob = await res.json();
-	renderJobs();
+    const res = await apiFetch(`/api/jobs/${id}`, {
+        cache: 'no-store'
+    });
+    if (!res.ok) return;
+    selectedJob = await res.json();
+    renderJobs();
 
-	const rem = selectedJob.pieces
-		.filter(p => p.completed_qty < p.quantity)
-		.map(p => `<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;">${p.width}" × ${p.height}" — <strong>${p.quantity - p.completed_qty}</strong> of ${p.quantity} left (${escHtml(p.color)} • ${escHtml(p.part_type)}${p.is_slab ? ' • Slab' : ''})</div>`)
-		.join('');
+    const rem = selectedJob.pieces
+        .filter(p => p.completed_qty < p.quantity)
+        .map(p => `<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;">${p.width}" × ${p.height}" — <strong>${p.quantity - p.completed_qty}</strong> of ${p.quantity} left (${escHtml(p.color)} • ${escHtml(p.part_type)}${p.is_slab ? ' • Slab' : ''})</div>`)
+        .join('');
 
-	const done = selectedJob.pieces
-		.filter(p => p.completed_qty >= p.quantity)
-		.map(p => `<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;color:var(--green);">✓ ${p.width}" × ${p.height}" — ${p.quantity} pcs (${escHtml(p.color)} • ${escHtml(p.part_type)})</div>`)
-		.join('');
+    const done = selectedJob.pieces
+        .filter(p => p.completed_qty >= p.quantity)
+        .map(p => `<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;color:var(--green);">✓ ${p.width}" × ${p.height}" — ${p.quantity} pcs (${escHtml(p.color)} • ${escHtml(p.part_type)})</div>`)
+        .join('');
 
-	const notes = (selectedJob.notes || [])
-		.map(n => `<div style="padding:6px 8px;background:#14171f;border-radius:5px;margin-bottom:5px;font-size:12.5px;"><span style="color:var(--gold);">${escHtml(n.created_at)}${n.author ? ' • ' + escHtml(n.author) : ''}:</span> ${escHtml(n.note_text)}</div>`)
-		.join('');
+    const notes = (selectedJob.notes || [])
+        .map(n => `<div style="padding:6px 8px;background:#14171f;border-radius:5px;margin-bottom:5px;font-size:12.5px;"><span style="color:var(--gold);">${escHtml(n.created_at)}${n.author ? ' • ' + escHtml(n.author) : ''}:</span> ${escHtml(n.note_text)}</div>`)
+        .join('');
 
-	const reworkTag = selectedJob.status === 'rework_required' ?
-		' <span style="background:rgba(220,38,38,0.2);color:#ff8fa3;border:1px solid #dc2626;padding:2px 7px;border-radius:10px;font-size:11px;vertical-align:middle;">REWORK REQUIRED</span>' :
-		'';
+    const reworkTag = selectedJob.status === 'rework_required' ?
+        ' <span style="background:rgba(220,38,38,0.2);color:#ff8fa3;border:1px solid #dc2626;padding:2px 7px;border-radius:10px;font-size:11px;vertical-align:middle;">REWORK REQUIRED</span>' :
+        '';
 
-	const cs = selectedJob.cost_summary || {};
-	const qPrice = Number(selectedJob.quote_price || 0);
-	const estCost = Number(cs.est_total_cost || 0);
-	const matCost = Number(cs.material_cost || 0);
-	const profit = Number(cs.net_profit || 0);
-	const margin = Number(cs.margin_pct || 0);
+    const cs = selectedJob.cost_summary || {};
+    const qPrice = Number(selectedJob.quote_price || 0);
+    const estCost = Number(cs.est_total_cost || 0);
+    const matCost = Number(cs.material_cost || 0);
+    const profit = Number(cs.net_profit || 0);
+    const margin = Number(cs.margin_pct || 0);
 
-	const costBannerHtml = `
+    const costBannerHtml = `
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin:10px 0;font-size:12.5px;">
       <span>🛏 Beds Pressed: <strong style="color:var(--gold);">${cs.tables_pressed || 0}</strong> (${Number(cs.sq_ft_pressed || 0).toFixed(1)} sq ft)</span>
       <span>📐 Est. Material: <strong style="color:#7dd3fc;">$${estCost.toFixed(2)}</strong> (${cs.est_mdf_sheets || 0} MDF • ${cs.est_thermofoil_yards || 0} yds)</span>
@@ -218,7 +218,7 @@ async function loadJobDetail(id) {
         : `<span style="color:#8b92a5;">Edit job to add Quote $ for live margin</span>`}
     </div>`;
 
-	$('job-detail').innerHTML = `
+    $('job-detail').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
       <h3 style="margin:0;color:var(--gold)">${escHtml(selectedJob.job_name)} (#${escHtml(selectedJob.job_number)})${reworkTag}</h3>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -253,90 +253,90 @@ async function loadJobDetail(id) {
 }
 
 async function delJob(id) {
-	const res = await apiFetch('/api/jobs/' + id, {
-		method: 'DELETE'
-	});
-	if (!res.ok) {
-		const d = await res.json().catch(() => ({}));
-		return showToast(d.error || 'Could not delete job.');
-	}
-	allJobs = await (await apiFetch('/api/jobs', {
-		cache: 'no-store'
-	})).json();
-	selectedJob = null;
-	renderJobs();
-	$('job-detail').innerHTML = '';
-	showToast('Job deleted.');
+    const res = await apiFetch('/api/jobs/' + id, {
+        method: 'DELETE'
+    });
+    if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        return showToast(d.error || 'Could not delete job.');
+    }
+    allJobs = await (await apiFetch('/api/jobs', {
+        cache: 'no-store'
+    })).json();
+    selectedJob = null;
+    renderJobs();
+    $('job-detail').innerHTML = '';
+    showToast('Job deleted.');
 }
 
 async function setStatus(id, st) {
-	await apiFetch(`/api/jobs/${id}/status`, {
-		method: 'POST',
-		body: {
-			status: st
-		}
-	});
-	allJobs = await (await apiFetch('/api/jobs')).json();
-	selectedJob = null;
-	renderJobs();
-	$('job-detail').innerHTML = '';
+    await apiFetch(`/api/jobs/${id}/status`, {
+        method: 'POST',
+        body: {
+            status: st
+        }
+    });
+    allJobs = await (await apiFetch('/api/jobs')).json();
+    selectedJob = null;
+    renderJobs();
+    $('job-detail').innerHTML = '';
 }
 
 async function saveNote(id) {
-	const v = $('note-in').value.trim();
-	if (!v) return;
-	await apiFetch(`/api/jobs/${id}/notes`, {
-		method: 'POST',
-		body: {
-			note_text: v
-		}
-	});
-	loadJobDetail(id);
+    const v = $('note-in').value.trim();
+    if (!v) return;
+    await apiFetch(`/api/jobs/${id}/notes`, {
+        method: 'POST',
+        body: {
+            note_text: v
+        }
+    });
+    loadJobDetail(id);
 }
 
 async function openJobModal(job) {
-	editJobId = job ? job.id : null;
-	$('modal-title').textContent = job ? 'Edit Job #' + job.job_number : 'Create New Job';
-	$('m-name').value = job?.job_name || '';
-	$('m-num').value = job?.job_number || '';
-	$('m-inst').value = job?.installation_date || '';
-	$('m-therm').value = job?.thermofoil_ready_date || '';
-	if ($('m-quote')) $('m-quote').value = job?.quote_price || '';
-	$('m-paint').checked = !!job?.paintable_mdf;
+    editJobId = job ? job.id : null;
+    $('modal-title').textContent = job ? 'Edit Job #' + job.job_number : 'Create New Job';
+    $('m-name').value = job?.job_name || '';
+    $('m-num').value = job?.job_number || '';
+    $('m-inst').value = job?.installation_date || '';
+    $('m-therm').value = job?.thermofoil_ready_date || '';
+    if ($('m-quote')) $('m-quote').value = job?.quote_price || '';
+    $('m-paint').checked = !!job?.paintable_mdf;
 
-	const invRes = await apiFetch('/api/inventory', {
-		cache: 'no-store'
-	});
-	if (invRes.ok) allInventory = await invRes.json();
+    const invRes = await apiFetch('/api/inventory', {
+        cache: 'no-store'
+    });
+    if (invRes.ok) allInventory = await invRes.json();
 
-	$('modal-rows').innerHTML = '';
-	if (job?.pieces?.length) job.pieces.forEach(p => addModalRow(p));
-	else addModalRow();
-	$('job-modal').classList.remove('hidden');
+    $('modal-rows').innerHTML = '';
+    if (job?.pieces?.length) job.pieces.forEach(p => addModalRow(p));
+    else addModalRow();
+    $('job-modal').classList.remove('hidden');
 }
 
 function addModalRow(p = {}) {
-	const isDrawInit = !!p.is_drawer;
-	const isSlabInit = !isDrawInit && !!p.is_slab;
-	const isGrainInit = !!p.wood_grain;
-	const isVGrainInit = isGrainInit && !!p.vertical_grain;
-	const curCol = p.color || 'White';
+    const isDrawInit = !!p.is_drawer;
+    const isSlabInit = !isDrawInit && !!p.is_slab;
+    const isGrainInit = !!p.wood_grain;
+    const isVGrainInit = isGrainInit && !!p.vertical_grain;
+    const curCol = p.color || 'White';
 
-	const foilRolls = (allInventory || []).filter(
-		it => String(it.category || '').toLowerCase() === 'thermofoil rolls'
-	);
-	const rollOpts = foilRolls
-		.map(it => {
-			const sel = curCol.toLowerCase() === String(it.name || '').toLowerCase() ? 'selected' : '';
-			const costStr = Number(it.unit_cost) > 0 ? ` — $${Number(it.unit_cost).toFixed(2)}/${escHtml(it.unit)}` : '';
-			return `<option value="${escHtml(it.name)}" ${sel}>${escHtml(it.name)} (${it.quantity} ${escHtml(it.unit)}${costStr})</option>`;
-		})
-		.join('');
+    const foilRolls = (allInventory || []).filter(
+        it => String(it.category || '').toLowerCase() === 'thermofoil rolls'
+    );
+    const rollOpts = foilRolls
+        .map(it => {
+            const sel = curCol.toLowerCase() === String(it.name || '').toLowerCase() ? 'selected' : '';
+            const costStr = Number(it.unit_cost) > 0 ? ` — $${Number(it.unit_cost).toFixed(2)}/${escHtml(it.unit)}` : '';
+            return `<option value="${escHtml(it.name)}" ${sel}>${escHtml(it.name)} (${it.quantity} ${escHtml(it.unit)}${costStr})</option>`;
+        })
+        .join('');
 
-	const r = el('div', {
-		className: 'm-row',
-		style: 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;'
-	}, `
+    const r = el('div', {
+        className: 'm-row',
+        style: 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;'
+    }, `
     <input type="number" step="0.001" placeholder="W" class="rw" style="width:68px" value="${escHtml(p.width || '')}">
     <input type="number" step="0.001" placeholder="H" class="rh" style="width:68px" value="${escHtml(p.height || '')}">
     <input type="number" placeholder="Qty" class="rq" style="width:52px" value="${Number(p.quantity || 1)}">
@@ -352,344 +352,454 @@ function addModalRow(p = {}) {
     <label><input type="checkbox" class="r-vgrain" ${isVGrainInit ? 'checked' : ''} ${isGrainInit ? '' : 'disabled'}> V-Grain</label>
     <button class="btn" onclick="this.parentElement.remove()">✕</button>`);
 
-	const rollPick = r.querySelector('.r-roll-pick');
-	const colInput = r.querySelector('.rc');
-	rollPick.onchange = () => {
-		if (rollPick.value) colInput.value = rollPick.value;
-	};
+    const rollPick = r.querySelector('.r-roll-pick');
+    const colInput = r.querySelector('.rc');
+    rollPick.onchange = () => {
+        if (rollPick.value) colInput.value = rollPick.value;
+    };
 
-	const drawEl = r.querySelector('.r-draw');
-	const slabEl = r.querySelector('.r-slab');
-	const grainEl = r.querySelector('.r-grain');
-	const vgrainEl = r.querySelector('.r-vgrain');
+    const drawEl = r.querySelector('.r-draw');
+    const slabEl = r.querySelector('.r-slab');
+    const grainEl = r.querySelector('.r-grain');
+    const vgrainEl = r.querySelector('.r-vgrain');
 
-	const sync = () => {
-		if (drawEl.checked) {
-			slabEl.checked = false;
-			slabEl.disabled = true;
-		} else {
-			slabEl.disabled = false;
-		}
-		if (slabEl.checked) {
-			drawEl.checked = false;
-			drawEl.disabled = true;
-		} else {
-			drawEl.disabled = false;
-		}
-		vgrainEl.disabled = !grainEl.checked;
-		if (!grainEl.checked) vgrainEl.checked = false;
-	};
+    const sync = () => {
+        if (drawEl.checked) {
+            slabEl.checked = false;
+            slabEl.disabled = true;
+        } else {
+            slabEl.disabled = false;
+        }
+        if (slabEl.checked) {
+            drawEl.checked = false;
+            drawEl.disabled = true;
+        } else {
+            drawEl.disabled = false;
+        }
+        vgrainEl.disabled = !grainEl.checked;
+        if (!grainEl.checked) vgrainEl.checked = false;
+    };
 
-	drawEl.onchange = sync;
-	slabEl.onchange = sync;
-	grainEl.onchange = sync;
-	sync();
-	$('modal-rows').appendChild(r);
+    drawEl.onchange = sync;
+    slabEl.onchange = sync;
+    grainEl.onchange = sync;
+    sync();
+    $('modal-rows').appendChild(r);
 }
 
 async function submitJobModal() {
-	const isPaintable = !!$('m-paint')?.checked;
-	const pieces = Array.from(document.querySelectorAll('#modal-rows .m-row')).map(r => {
-		const isHamp = !!r.querySelector('.r-hamp')?.checked;
-		const isDraw = !!r.querySelector('.r-draw')?.checked;
-		const isSlab = !isDraw && !!r.querySelector('.r-slab')?.checked;
-		const isGrain = !!r.querySelector('.r-grain')?.checked;
-		const isVGrain = isGrain && !!r.querySelector('.r-vgrain')?.checked;
-		const partType = isHamp ? 'Hamper' : isDraw ? 'Drawer' : 'Door';
-		const rawCol = r.querySelector('.rc')?.value.trim() || 'White';
-		return {
-			width: parseFloat(r.querySelector('.rw')?.value) || 0,
-			height: parseFloat(r.querySelector('.rh')?.value) || 0,
-			quantity: parseInt(r.querySelector('.rq')?.value, 10) || 1,
-			color: isPaintable ? 'Paintable MDF' : rawCol,
-			part_type: partType,
-			is_slab: isSlab,
-			handle_position: 'None',
-			lock_grain: isGrain,
-			vertical_grain: isVGrain
-		};
-	});
+    const isPaintable = !!$('m-paint')?.checked;
+    const pieces = Array.from(document.querySelectorAll('#modal-rows .m-row')).map(r => {
+        const isHamp = !!r.querySelector('.r-hamp')?.checked;
+        const isDraw = !!r.querySelector('.r-draw')?.checked;
+        const isSlab = !isDraw && !!r.querySelector('.r-slab')?.checked;
+        const isGrain = !!r.querySelector('.r-grain')?.checked;
+        const isVGrain = isGrain && !!r.querySelector('.r-vgrain')?.checked;
+        const partType = isHamp ? 'Hamper' : isDraw ? 'Drawer' : 'Door';
+        const rawCol = r.querySelector('.rc')?.value.trim() || 'White';
+        return {
+            width: parseFloat(r.querySelector('.rw')?.value) || 0,
+            height: parseFloat(r.querySelector('.rh')?.value) || 0,
+            quantity: parseInt(r.querySelector('.rq')?.value, 10) || 1,
+            color: isPaintable ? 'Paintable MDF' : rawCol,
+            part_type: partType,
+            is_slab: isSlab,
+            handle_position: 'None',
+            lock_grain: isGrain,
+            vertical_grain: isVGrain
+        };
+    });
 
-	const payload = {
-		job_name: $('m-name').value.trim(),
-		job_number: $('m-num').value.trim(),
-		installation_date: $('m-inst').value.trim(),
-		thermofoil_ready_date: $('m-therm').value.trim(),
-		color_verified: true,
-		quote_price: parseFloat($('m-quote')?.value) || 0,
-		pieces
-	};
+    const payload = {
+        job_name: $('m-name').value.trim(),
+        job_number: $('m-num').value.trim(),
+        installation_date: $('m-inst').value.trim(),
+        thermofoil_ready_date: $('m-therm').value.trim(),
+        color_verified: true,
+        quote_price: parseFloat($('m-quote')?.value) || 0,
+        pieces
+    };
 
-	const url = editJobId ? `/api/jobs/${editJobId}` : '/api/jobs';
-	const res = await apiFetch(url, {
-		method: editJobId ? 'PUT' : 'POST',
-		body: payload
-	});
-	const rawText = await res.text();
-	let data = {};
-	try {
-		data = JSON.parse(rawText);
-	} catch (_) {}
-	if (!res.ok) return showToast(`(${res.status}) ${data.error || rawText || 'Could not save job.'}`);
+    const url = editJobId ? `/api/jobs/${editJobId}` : '/api/jobs';
+    const res = await apiFetch(url, {
+        method: editJobId ? 'PUT' : 'POST',
+        body: payload
+    });
+    const rawText = await res.text();
+    let data = {};
+    try {
+        data = JSON.parse(rawText);
+    } catch (_) {}
+    if (!res.ok) return showToast(`(${res.status}) ${data.error || rawText || 'Could not save job.'}`);
 
-	$('job-modal').classList.add('hidden');
-	allJobs = await (await apiFetch('/api/jobs', {
-		cache: 'no-store'
-	})).json();
-	renderJobs();
-	if (editJobId && selectedJob?.id === editJobId) await loadJobDetail(editJobId);
-	showToast(editJobId ? 'Job updated!' : 'Job created!');
+    $('job-modal').classList.add('hidden');
+    allJobs = await (await apiFetch('/api/jobs', {
+        cache: 'no-store'
+    })).json();
+    renderJobs();
+    if (editJobId && selectedJob?.id === editJobId) await loadJobDetail(editJobId);
+    showToast(editJobId ? 'Job updated!' : 'Job created!');
 }
 
 function exportJobsCsv() {
-	downloadServerCsv(`/api/export/jobs.csv?status=${encodeURIComponent(jobTab)}`, `thermo_jobs_${jobTab}.csv`);
+    downloadServerCsv(`/api/export/jobs.csv?status=${encodeURIComponent(jobTab)}`, `thermo_jobs_${jobTab}.csv`);
 }
 
 async function loadTemplates() {
-	const res = await apiFetch('/api/jobs', {
-		cache: 'no-store'
-	});
-	if (res.ok) {
-		allJobs = await res.json();
-		if (tplJob) {
-			tplJob = allJobs.find(j => j.id === tplJob.id && isOpenStatus(j.status)) || null;
-		}
-	}
-	renderTplJobs();
-	if (tplJob) await reloadTplJobPieces(tplJob.id);
-	else renderTplPieces();
-	await pullTableState();
+    const res = await apiFetch('/api/jobs', {
+        cache: 'no-store'
+    });
+    if (res.ok) {
+        allJobs = await res.json();
+        if (tplJob) {
+            tplJob = allJobs.find(j => j.id === tplJob.id && isOpenStatus(j.status)) || null;
+        }
+    }
+    renderTplJobs();
+    if (tplJob) await reloadTplJobPieces(tplJob.id);
+    else renderTplPieces();
+    await pullTableState();
 }
 
 function renderTplJobs() {
-	const box = $('tpl-jobs');
-	if (!box) return;
-	box.innerHTML = '';
-	allJobs.filter(j => isOpenStatus(j.status)).forEach(j => {
-		const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-		box.appendChild(el('div', {
-			className: 'card',
-			style: `cursor:pointer;border-color:${tplJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
-			onclick: async () => {
-				tplJob = j;
-				renderTplJobs();
-				await reloadTplJobPieces(j.id);
-			}
-		}, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
-	});
+    const box = $('tpl-jobs');
+    if (!box) return;
+    box.innerHTML = '';
+    allJobs.filter(j => isOpenStatus(j.status)).forEach(j => {
+        const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
+        box.appendChild(el('div', {
+            className: 'card',
+            style: `cursor:pointer;border-color:${tplJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
+            onclick: async () => {
+                tplJob = j;
+                renderTplJobs();
+                await reloadTplJobPieces(j.id);
+            }
+        }, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
+    });
 }
 
 async function reloadTplJobPieces(jobId) {
-	const res = await apiFetch(`/api/jobs/${jobId}/support-pieces`, {
-		cache: 'no-store'
-	});
-	if (!res.ok) return;
-	const rawPieces = await res.json();
+    const res = await apiFetch(`/api/jobs/${jobId}/support-pieces`, {
+        cache: 'no-store'
+    });
+    if (!res.ok) return;
+    const rawPieces = await res.json();
 
-	const stagedByPiece = new Map();
-	for (const bed of tables) {
-		for (const placed of (bed.placed || [])) {
-			if (placed.jobId === jobId) {
-				stagedByPiece.set(placed.pieceId, (stagedByPiece.get(placed.pieceId) || 0) + 1);
-			}
-		}
-	}
+    const stagedByPiece = new Map();
+    for (const bed of tables) {
+        for (const placed of (bed.placed || [])) {
+            if (placed.jobId === jobId) {
+                stagedByPiece.set(placed.pieceId, (stagedByPiece.get(placed.pieceId) || 0) + 1);
+            }
+        }
+    }
 
-	for (const p of rawPieces) {
-		const alreadyStaged = stagedByPiece.get(p.id) || 0;
-		p.rem = Math.max(0, (Number(p.rem) || 0) - alreadyStaged);
-	}
+    for (const p of rawPieces) {
+        const alreadyStaged = stagedByPiece.get(p.id) || 0;
+        p.rem = Math.max(0, (Number(p.rem) || 0) - alreadyStaged);
+    }
 
-	tplPieces.set(jobId, rawPieces);
-	renderTplPieces();
+    tplPieces.set(jobId, rawPieces);
+    renderTplPieces();
 }
 
 function renderTplPieces() {
-	const box = $('tpl-pieces');
-	if (!box) return;
-	box.innerHTML = '';
-	if (!tplJob) return;
+    const box = $('tpl-pieces');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!tplJob) return;
 
-	box.appendChild(el('button', {
-		className: 'btn-primary',
-		style: 'width:100%;margin-bottom:8px;padding:8px;',
-		onclick: () => autoNestRemaining()
-	}, '⚡ Auto-Nest All Remaining'));
+    box.appendChild(el('button', {
+        className: 'btn-primary',
+        style: 'width:100%;margin-bottom:8px;padding:8px;',
+        onclick: () => autoNestRemaining()
+    }, '⚡ Auto-Nest All Remaining'));
 
-	(tplPieces.get(tplJob.id) || []).forEach(p => {
-		const ok = p.rem > 0 && (!lockedColor || lockedColor.toLowerCase() === String(p.color || '').toLowerCase());
-		box.appendChild(el('div', {
-			className: 'card',
-			style: `opacity:${ok ? 1 : 0.45};cursor:${ok ? 'pointer' : 'not-allowed'}`,
-			onclick: ok ? () => placeSup(p) : null
-		}, `<strong>(${p.rem} left)</strong> ${p.width}" × ${p.height}" → Sup ${p.sup_w}" × ${p.sup_h}" <span style="color:var(--gold)">[${escHtml(p.color)}]</span>`));
-	});
+    (tplPieces.get(tplJob.id) || []).forEach(p => {
+        const ok = p.rem > 0 && (!lockedColor || lockedColor.toLowerCase() === String(p.color || '').toLowerCase());
+        box.appendChild(el('div', {
+            className: 'card',
+            style: `opacity:${ok ? 1 : 0.45};cursor:${ok ? 'pointer' : 'not-allowed'}`,
+            onclick: ok ? () => placeSup(p) : null
+        }, `<strong>(${p.rem} left)</strong> ${p.width}" × ${p.height}" → Sup ${p.sup_w}" × ${p.sup_h}" <span style="color:var(--gold)">[${escHtml(p.color)}]</span>`));
+    });
 }
 
 const validSpot = (s, x, y, w, h, ign) =>
-	x >= BORDER - 0.001 && y >= BORDER - 0.001 &&
-	x + w <= BED_W - BORDER + 0.001 && y + h <= BED_H - BORDER + 0.001 &&
-	!s.placed.some(o =>
-		o.id !== ign &&
-		x < o.x + o.w + GAP - 0.001 && x + w + GAP - 0.001 > o.x &&
-		y < o.y + o.h + GAP - 0.001 && y + h + GAP - 0.001 > o.y
-	);
+    x >= BORDER - 0.001 && y >= BORDER - 0.001 &&
+    x + w <= BED_W - BORDER + 0.001 && y + h <= BED_H - BORDER + 0.001 &&
+    !s.placed.some(o =>
+        o.id !== ign &&
+        x < o.x + o.w + GAP - 0.001 && x + w + GAP - 0.001 > o.x &&
+        y < o.y + o.h + GAP - 0.001 && y + h + GAP - 0.001 > o.y
+    );
 
 function findSpot(s, w, h) {
-	for (let y = BORDER; y <= BED_H - BORDER - h + 0.001; y += SNAP) {
-		for (let x = BORDER; x <= BED_W - BORDER - w + 0.001; x += SNAP) {
-			if (validSpot(s, x, y, w, h, null)) return {
-				x: snapQ(x),
-				y: snapQ(y),
-				w,
-				h
-			};
-		}
-	}
-	return null;
+    for (let y = BORDER; y <= BED_H - BORDER - h + 0.001; y += SNAP) {
+        for (let x = BORDER; x <= BED_W - BORDER - w + 0.001; x += SNAP) {
+            if (validSpot(s, x, y, w, h, null)) return {
+                x: snapQ(x),
+                y: snapQ(y),
+                w,
+                h
+            };
+        }
+    }
+    return null;
 }
 
 async function pullTableState() {
-	if (!authToken) return;
-	const res = await apiFetch('/api/table-state', {
-		cache: 'no-store'
-	});
-	if (!res.ok) return;
-	const data = await res.json();
-	tables = Array.isArray(data.tables) ? data.tables : [];
-	lockedColor = data.lockedColor || null;
-	if (currentView === 'templates') {
-		if (tplJob) await reloadTplJobPieces(tplJob.id);
-		else renderTplPieces();
-		renderTplBeds();
-	}
+    if (!authToken) return;
+    const res = await apiFetch('/api/table-state', {
+        cache: 'no-store'
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    tables = Array.isArray(data.tables) ? data.tables : [];
+    lockedColor = data.lockedColor || null;
+    if (currentView === 'templates') {
+        if (tplJob) await reloadTplJobPieces(tplJob.id);
+        else renderTplPieces();
+        renderTplBeds();
+    }
 }
 
 async function pushTableState() {
-	suppressSse = true;
-	try {
-		await apiFetch('/api/table-state', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({
-				tables,
-				lockedColor
-			})
-		});
-	} finally {
-		setTimeout(() => {
-			suppressSse = false;
-		}, 500);
-	}
+    suppressSse = true;
+    try {
+        await apiFetch('/api/table-state', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                tables,
+                lockedColor
+            })
+        });
+    } finally {
+        setTimeout(() => {
+            suppressSse = false;
+        }, 500);
+    }
 }
 
 function placeSup(p) {
-	if (p.rem <= 0 || (lockedColor && lockedColor.toLowerCase() !== String(p.color || '').toLowerCase())) return;
-	const v0 = p.variants?.at(0) || {
-		w: p.sup_w,
-		h: p.sup_h
-	};
-	const canRotate = !p.wood_grain || !!p.vertical_grain;
-	let w0 = v0.w,
-		h0 = v0.h,
-		target = null,
-		spot = null;
-	for (const s of tables) {
-		spot = findSpot(s, w0, h0) || (canRotate ? findSpot(s, h0, w0) : null);
-		if (spot) {
-			target = s;
-			w0 = spot.w;
-			h0 = spot.h;
-			break;
-		}
-	}
-	if (!target) {
-		target = {
-			num: tables.length + 1,
-			placed: []
-		};
-		tables.push(target);
-		spot = {
-			x: BORDER,
-			y: BORDER,
-			w: w0,
-			h: h0
-		};
-	}
-	lockedColor = p.color;
-	p.rem--;
-	target.placed.push({
-		id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-		jobId: tplJob.id,
-		jobNum: tplJob.job_number,
-		pieceId: p.id,
-		color: p.color,
-		grain: !!p.wood_grain,
-		vgrain: !!p.vertical_grain,
-		x: spot.x,
-		y: spot.y,
-		w: w0,
-		h: h0
-	});
-	renderTplPieces();
-	renderTplBeds();
-	pushTableState();
+    if (p.rem <= 0 || (lockedColor && lockedColor.toLowerCase() !== String(p.color || '').toLowerCase())) return;
+    const v0 = p.variants?.at(0) || {
+        w: p.sup_w,
+        h: p.sup_h
+    };
+    const canRotate = !p.wood_grain || !!p.vertical_grain;
+    let w0 = v0.w,
+        h0 = v0.h,
+        target = null,
+        spot = null;
+    for (const s of tables) {
+        spot = findSpot(s, w0, h0) || (canRotate ? findSpot(s, h0, w0) : null);
+        if (spot) {
+            target = s;
+            w0 = spot.w;
+            h0 = spot.h;
+            break;
+        }
+    }
+    if (!target) {
+        target = {
+            num: tables.length + 1,
+            placed: []
+        };
+        tables.push(target);
+        spot = {
+            x: BORDER,
+            y: BORDER,
+            w: w0,
+            h: h0
+        };
+    }
+    lockedColor = p.color;
+    p.rem--;
+    target.placed.push({
+        id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        jobId: tplJob.id,
+        jobNum: tplJob.job_number,
+        pieceId: p.id,
+        color: p.color,
+        grain: !!p.wood_grain,
+        vgrain: !!p.vertical_grain,
+        x: spot.x,
+        y: spot.y,
+        w: w0,
+        h: h0,
+        variants: p.variants || [],
+        variantIdx: 0,
+        rotated: w0 !== v0.w
+    });
+    renderTplPieces();
+    renderTplBeds();
+    pushTableState();
 }
 
 window.addEventListener('pointerup', () => {
-	if (dragState) {
-		dragState = null;
-		pushTableState();
-	}
+    if (dragState) {
+        dragState = null;
+        pushTableState();
+    }
 });
 
 window.addEventListener('pointermove', e => {
-	if (!dragState) return;
-	const {
-		sheet,
-		part,
-		pieceEl,
-		bed,
-		offX,
-		offY
-	} = dragState;
-	const rect = bed.getBoundingClientRect();
-	const nx = snapQ(Math.max(BORDER, Math.min(BED_W - BORDER - part.w, (e.clientX - rect.left) / SCALE - offX)));
-	const ny = snapQ(Math.max(BORDER, Math.min(BED_H - BORDER - part.h, (e.clientY - rect.top) / SCALE - offY)));
-	if (validSpot(sheet, nx, ny, part.w, part.h, part.id)) {
-		part.x = nx;
-		part.y = ny;
-		pieceEl.style.left = (nx * SCALE) + 'px';
-		pieceEl.style.top = (ny * SCALE) + 'px';
-	}
+    if (!dragState) return;
+    const {
+        sheet,
+        part,
+        pieceEl,
+        bed,
+        offX,
+        offY
+    } = dragState;
+    const rect = bed.getBoundingClientRect();
+    const nx = snapQ(Math.max(BORDER, Math.min(BED_W - BORDER - part.w, (e.clientX - rect.left) / SCALE - offX)));
+    const ny = snapQ(Math.max(BORDER, Math.min(BED_H - BORDER - part.h, (e.clientY - rect.top) / SCALE - offY)));
+    if (validSpot(sheet, nx, ny, part.w, part.h, part.id)) {
+        part.x = nx;
+        part.y = ny;
+        pieceEl.style.left = (nx * SCALE) + 'px';
+        pieceEl.style.top = (ny * SCALE) + 'px';
+    }
 });
 
+function buildClientSplits(total, minP, maxP) {
+    const target = Math.max(0.5, Math.round(total * 2) / 2);
+    const lo = Math.min(target, Math.max(0.5, Math.round(minP * 2) / 2));
+    const hi = Math.round(maxP * 2) / 2;
+    const out = [];
+    const pushUnique = arr => {
+        const key = arr.join(',');
+        if (!out.some(x => x.join(',') === key)) out.push(arr);
+    };
+    if (target >= lo - 1e-4 && target <= hi + 1e-4) pushUnique([target]);
+    const half = Math.round((target / 2) * 2) / 2;
+    for (let a = half; a <= hi + 1e-4; a = Math.round((a + 0.5) * 2) / 2) {
+        const b = Math.round((target - a) * 2) / 2;
+        if (b >= lo - 1e-4 && b <= hi + 1e-4) pushUnique([a, b]);
+    }
+    if (!out.length) {
+        const third = Math.round((target / 3) * 2) / 2;
+        for (let p1 = third; p1 <= hi + 1e-4 && out.length < 16; p1 = Math.round((p1 + 0.5) * 2) / 2) {
+            const rem = Math.round((target - p1) * 2) / 2;
+            for (let p2 = Math.round((rem / 2) * 2) / 2; p2 <= hi + 1e-4 && out.length < 16; p2 = Math.round((p2 + 0.5) * 2) / 2) {
+                const p3 = Math.round((rem - p2) * 2) / 2;
+                if (p3 >= lo - 1e-4 && p3 <= hi + 1e-4) pushUnique([p1, p2, p3]);
+            }
+        }
+    }
+    return out.length ? out.slice(0, 16) : [
+        [target]
+    ];
+}
+
+function getOrBuildVariants(p, srcPiece) {
+    if (srcPiece?.variants && srcPiece.variants.length) return srcPiece.variants;
+    if (p.variants && p.variants.length) return p.variants;
+    const tw = Number(p.w) || 0;
+    const th = Number(p.h) || 0;
+    if (!tw || !th) return [];
+    const list = [];
+    const dirs = th >= tw ? [true, false] : [false, true];
+    for (const fAlongH of dirs) {
+        const fTot = fAlongH ? th : tw;
+        const mTot = fAlongH ? tw : th;
+        const minF = Math.min(fTot, 6.0);
+        const minM = Math.min(mTot, 6.0);
+        const fSplits = buildClientSplits(fTot, minF, 30.5).filter(a => a.every(v => v >= minF - 1e-4 && v <= 30.5 + 1e-4));
+        const mSplits = buildClientSplits(mTot, minM, 23.5).filter(a => a.every(v => v >= minM - 1e-4 && v <= 23.5 + 1e-4));
+        if (!fSplits.length || !mSplits.length) continue;
+        for (const fArr of fSplits) {
+            for (const mArr of mSplits) {
+                if (list.length >= 32) break;
+                const boxes = [];
+                if (fAlongH) {
+                    let cy = 0;
+                    for (const fl of fArr) {
+                        let cx = 0;
+                        for (const mn of mArr) {
+                            boxes.push({
+                                x: cx,
+                                y: cy,
+                                femaleLen: fl,
+                                maleNom: mn
+                            });
+                            cx = Math.round((cx + mn) * 2) / 2;
+                        }
+                        cy = Math.round((cy + fl) * 2) / 2;
+                    }
+                } else {
+                    let cy = 0;
+                    for (const mn of mArr) {
+                        let cx = 0;
+                        for (const fl of fArr) {
+                            boxes.push({
+                                x: cx,
+                                y: cy,
+                                femaleLen: fl,
+                                maleNom: mn
+                            });
+                            cx = Math.round((cx + fl) * 2) / 2;
+                        }
+                        cy = Math.round((cy + mn) * 2) / 2;
+                    }
+                }
+                list.push({
+                    fAlongH,
+                    boxes,
+                    w: tw,
+                    h: th
+                });
+            }
+        }
+    }
+    return list;
+}
+
+function formatMfSummary(v) {
+    if (!v || !Array.isArray(v.boxes) || !v.boxes.length) return 'Standard Solid Support';
+    const mCounts = new Map();
+    const fCounts = new Map();
+    v.boxes.forEach(b => {
+        mCounts.set(b.maleNom, (mCounts.get(b.maleNom) || 0) + 2);
+        fCounts.set(b.femaleLen, (fCounts.get(b.femaleLen) || 0) + 2);
+    });
+    const mStr = [...mCounts.entries()].map(([len, cnt]) => `${len}" (×${cnt})`).join(' + ');
+    const fStr = [...fCounts.entries()].map(([len, cnt]) => `${len}" (×${cnt})`).join(' + ');
+    return `M: ${mStr}  |  F: ${fStr}  (${v.boxes.length} box${v.boxes.length === 1 ? '' : 'es'})`;
+}
+
+
 function renderTplBeds() {
-	const wrap = $('tpl-beds');
-	if (!wrap) return;
-	wrap.innerHTML = '';
+    const wrap = $('tpl-beds');
+    if (!wrap) return;
+    wrap.innerHTML = '';
 
-	const totalUsableArea = (BED_W - BORDER * 2) * (BED_H - BORDER * 2);
-	if ($('tpl-lock-banner')) {
-		$('tpl-lock-banner').textContent = lockedColor ?
-			`Active Roll Lock: ${lockedColor} (${tables.length} table${tables.length === 1 ? '' : 's'} active)` :
-			'Roll Lock: Unlocked (Any Color)';
-	}
+    const totalUsableArea = (BED_W - BORDER * 2) * (BED_H - BORDER * 2);
+    if ($('tpl-lock-banner')) {
+        $('tpl-lock-banner').textContent = lockedColor ?
+            `Active Roll Lock: ${lockedColor} (${tables.length} table${tables.length === 1 ? '' : 's'} active)` :
+            'Roll Lock: Unlocked (Any Color)';
+    }
 
-	tables.forEach((s, idx) => {
-		const usedArea = s.placed.reduce((acc, p) => acc + p.w * p.h, 0);
-		const freeArea = Math.max(0, totalUsableArea - usedArea);
-		const pct = Math.min(100, Math.round((usedArea / totalUsableArea) * 100));
+    tables.forEach((s, idx) => {
+        const usedArea = s.placed.reduce((acc, p) => acc + p.w * p.h, 0);
+        const freeArea = Math.max(0, totalUsableArea - usedArea);
+        const pct = Math.min(100, Math.round((usedArea / totalUsableArea) * 100));
 
-		const card = el('div', {
-			className: 'card',
-			style: 'margin-bottom:16px;'
-		});
-		const hdr = el('div', {
-			style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;'
-		}, `
+        const card = el('div', {
+            className: 'card',
+            style: 'margin-bottom:16px;'
+        });
+        const hdr = el('div', {
+            style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;'
+        }, `
       <div>
         <strong style="font-size:15px;">Table #${s.num || idx + 1}</strong>
         <span style="color:#aaa;font-size:12px;margin-left:8px;">${s.placed.length} piece${s.placed.length === 1 ? '' : 's'}</span>
@@ -699,247 +809,359 @@ function renderTplBeds() {
         <span style="color:var(--green);">Space Remaining: <strong>${freeArea.toFixed(1)} sq in</strong></span>
       </div>
     `);
-		hdr.appendChild(el('button', {
-			className: 'btn-primary',
-			onclick: () => runTables([s])
-		}, 'Run This Table'));
-		const tNum = s.num || idx + 1;
-		const bt = bedTimers.get(tNum);
-		if (bt) {
-			const mins = String(Math.floor(bt.remSec / 60)).padStart(2, '0');
-			const secs = String(bt.remSec % 60).padStart(2, '0');
-			const isDone = bt.remSec === 0;
-			hdr.appendChild(el('div', {
-				style: `display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:6px;background:${isDone ? 'rgba(74,222,128,0.2)' : '#1a1e29'};border:1px solid ${isDone ? 'var(--green)' : '#7dd3fc'};font-size:12px;`
-			}, `
+        hdr.appendChild(el('button', {
+            className: 'btn-primary',
+            onclick: () => runTables([s])
+        }, 'Run This Table'));
+        const tNum = s.num || idx + 1;
+        const bt = bedTimers.get(tNum);
+        if (bt) {
+            const mins = String(Math.floor(bt.remSec / 60)).padStart(2, '0');
+            const secs = String(bt.remSec % 60).padStart(2, '0');
+            const isDone = bt.remSec === 0;
+            hdr.appendChild(el('div', {
+                style: `display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:6px;background:${isDone ? 'rgba(74,222,128,0.2)' : '#1a1e29'};border:1px solid ${isDone ? 'var(--green)' : '#7dd3fc'};font-size:12px;`
+            }, `
         <span style="color:${isDone ? 'var(--green)' : '#7dd3fc'};font-weight:700;">${escHtml(bt.label)}: ${mins}:${secs}</span>
         <button class="btn" style="padding:1px 6px;font-size:10px;" onclick="stopBedTimer(${tNum})">Reset</button>
       `));
-		} else {
-			hdr.appendChild(el('div', {
-				style: 'display:flex;gap:5px;'
-			}, `
+        } else {
+            hdr.appendChild(el('div', {
+                style: 'display:flex;gap:5px;'
+            }, `
         <button class="btn" style="padding:4px 8px;font-size:11.5px;border-color:#7dd3fc;color:#7dd3fc;" onclick="startBedTimer(${tNum},'glue',900,'Glue Flash')">🧪 Glue Flash (15m)</button>
         <button class="btn" style="padding:4px 8px;font-size:11.5px;border-color:#f59e0b;color:#fcd34d;" onclick="startBedTimer(${tNum},'press',150,'Membrane Press')">🔥 Press (2:30)</button>
       `));
-		}
+        }
 
-		card.appendChild(hdr);
+        card.appendChild(hdr);
 
-		const gridPx = SCALE;
-		const bed = el('div', {
-			style: `position:relative;width:${BED_W * SCALE}px;height:${BED_H * SCALE}px;` +
-				`background-color:#12151d;` +
-				`background-image:linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px),` +
-				`linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px);` +
-				`background-size:${gridPx}px ${gridPx}px;` +
-				`border:2px solid var(--gold);overflow:hidden;box-shadow:inset 0 0 0 ${BORDER * SCALE}px rgba(229,192,123,0.08);`
-		});
+        const gridPx = SCALE;
+        const bed = el('div', {
+            style: `position:relative;width:${BED_W * SCALE}px;height:${BED_H * SCALE}px;` +
+                `background-color:#12151d;` +
+                `background-image:linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px),` +
+                `linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px);` +
+                `background-size:${gridPx}px ${gridPx}px;` +
+                `border:2px solid var(--gold);overflow:visible;box-shadow:inset 0 0 0 ${BORDER * SCALE}px rgba(229,192,123,0.08);`
+        });
 
-		bed.appendChild(el('div', {
-			style: `position:absolute;left:${BORDER * SCALE}px;top:${BORDER * SCALE}px;` +
-				`width:${(BED_W - BORDER * 2) * SCALE}px;height:${(BED_H - BORDER * 2) * SCALE}px;` +
-				`border:1px dashed rgba(229,192,123,0.35);pointer-events:none;box-sizing:border-box;`
-		}));
+        bed.appendChild(el('div', {
+            style: `position:absolute;left:${BORDER * SCALE}px;top:${BORDER * SCALE}px;` +
+                `width:${(BED_W - BORDER * 2) * SCALE}px;height:${(BED_H - BORDER * 2) * SCALE}px;` +
+                `border:1px dashed rgba(229,192,123,0.35);pointer-events:none;box-sizing:border-box;`
+        }));
 
-		bed.appendChild(el('div', {
-			style: 'position:absolute;right:6px;bottom:4px;font-size:10px;color:rgba(255,255,255,0.45);pointer-events:none;'
-		}, `100" × 46" Bed • 2" Border • 1" Grid`));
+        bed.appendChild(el('div', {
+            style: 'position:absolute;right:6px;bottom:4px;font-size:10px;color:rgba(255,255,255,0.45);pointer-events:none;'
+        }, `100" × 46" Bed • 2" Border • 1" Grid`));
+        s.placed.forEach(p => {
+            const canRotate = !p.grain || !!p.vgrain;
+            const grainBadge = p.grain ? (p.vgrain ? ' [V-Grain]' : ' [Grain 🔒]') : '';
 
-		s.placed.forEach(p => {
-			const canRotate = !p.grain || !!p.vgrain;
-			const grainBadge = p.grain ? (p.vgrain ? ' [V-Grain]' : ' [Grain 🔒]') : '';
-			const pieceEl = el('div', {
-				style: `position:absolute;left:${p.x * SCALE}px;top:${p.y * SCALE}px;width:${p.w * SCALE}px;height:${p.h * SCALE}px;` +
-					`background:rgba(114,28,47,0.9);border:1.5px solid var(--gold);color:#fff;font-size:11px;padding:4px;` +
-					`cursor:grab;user-select:none;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;`
-			}, `
-        <div>
+            const srcPiece = tplPieces.get(p.jobId)?.find(x => x.id === p.pieceId);
+            const variants = getOrBuildVariants(p, srcPiece);
+            const vIdx = (p.variantIdx || 0) % (variants.length || 1);
+            const activeVar = variants[vIdx] || null;
+            const isRot = activeVar ?
+                (Math.abs(p.w - activeVar.h) < 0.01 && Math.abs(p.h - activeVar.w) < 0.01 && activeVar.w !== activeVar.h) :
+                !!p.rotated;
+
+            const pieceEl = el('div', {
+                style: `position:absolute;left:${p.x * SCALE}px;top:${p.y * SCALE}px;width:${p.w * SCALE}px;height:${p.h * SCALE}px;` +
+                    `background:rgba(24,28,38,0.92);border:1.5px solid var(--gold);color:#fff;font-size:11px;` +
+                    `cursor:grab;user-select:none;box-sizing:border-box;`
+            });
+
+            const hoverTip = el('div', {
+                style: 'display:none;position:absolute;left:0;bottom:calc(100% + 6px);z-index:50;min-width:220px;' +
+                    'background:#0f1219;border:1px solid var(--gold);border-radius:6px;padding:7px 10px;' +
+                    'box-shadow:0 6px 18px rgba(0,0,0,0.75);pointer-events:none;font-size:11.5px;line-height:1.45;color:#f3f4f6;'
+            }, `
+        <div style="font-weight:700;color:var(--gold);margin-bottom:2px;">#${escHtml(p.jobNum)} • Support ${p.w}" × ${p.h}"</div>
+        <div style="color:#7dd3fc;">${escHtml(formatMfSummary(activeVar))}</div>
+        <div style="color:#9ca3af;font-size:10.5px;">Color: ${escHtml(p.color)}${grainBadge}</div>
+      `);
+            pieceEl.appendChild(hoverTip);
+            pieceEl.onmouseenter = () => {
+                hoverTip.style.display = 'block';
+                pieceEl.style.zIndex = '20';
+            };
+            pieceEl.onmouseleave = () => {
+                hoverTip.style.display = 'none';
+                pieceEl.style.zIndex = '1';
+            };
+
+            if (activeVar && Array.isArray(activeVar.boxes)) {
+                const mfLayer = el('div', {
+                    style: 'position:absolute;inset:0;pointer-events:none;overflow:hidden;'
+                });
+                const railPx = 2.75 * SCALE;
+                activeVar.boxes.forEach(b => {
+                    const bw = activeVar.fAlongH ? b.maleNom : b.femaleLen;
+                    const bh = activeVar.fAlongH ? b.femaleLen : b.maleNom;
+                    const rx = isRot ? b.y : b.x;
+                    const ry = isRot ? b.x : b.y;
+                    const rw = isRot ? bh : bw;
+                    const rh = isRot ? bw : bh;
+                    const fVertical = isRot ? !activeVar.fAlongH : activeVar.fAlongH;
+                    const mCut = Math.max(0.5, b.maleNom - 5.5);
+
+                    mfLayer.appendChild(el('div', {
+                        style: `position:absolute;left:${rx * SCALE}px;top:${ry * SCALE}px;width:${rw * SCALE}px;height:${rh * SCALE}px;` +
+                            `border:1px solid rgba(255,255,255,0.18);box-sizing:border-box;`
+                    }));
+
+                    if (fVertical) {
+                        [rx, rx + rw - 2.75].forEach(fx => {
+                            mfLayer.appendChild(el('div', {
+                                style: `position:absolute;left:${fx * SCALE}px;top:${ry * SCALE}px;width:${railPx}px;height:${rh * SCALE}px;` +
+                                    `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` +
+                                    `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;writing-mode:vertical-rl;`
+                            }, rh * SCALE >= 36 ? `F${b.femaleLen}` : ''));
+                        });
+                        [ry, ry + rh - 2.75].forEach(my => {
+                            mfLayer.appendChild(el('div', {
+                                style: `position:absolute;left:${(rx + 2.75) * SCALE}px;top:${my * SCALE}px;width:${Math.max(0, rw - 5.5) * SCALE}px;height:${railPx}px;` +
+                                    `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` +
+                                    `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;`
+                            }, (rw - 5.5) * SCALE >= 30 ? `M${b.maleNom} (${mCut})` : ''));
+                        });
+                    } else {
+                        [ry, ry + rh - 2.75].forEach(fy => {
+                            mfLayer.appendChild(el('div', {
+                                style: `position:absolute;left:${rx * SCALE}px;top:${fy * SCALE}px;width:${rw * SCALE}px;height:${railPx}px;` +
+                                    `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` +
+                                    `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;`
+                            }, rw * SCALE >= 36 ? `F${b.femaleLen}` : ''));
+                        });
+                        [rx, rx + rw - 2.75].forEach(mx => {
+                            mfLayer.appendChild(el('div', {
+                                style: `position:absolute;left:${mx * SCALE}px;top:${(ry + 2.75) * SCALE}px;width:${railPx}px;height:${Math.max(0, rh - 5.5) * SCALE}px;` +
+                                    `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` +
+                                    `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;writing-mode:vertical-rl;`
+                            }, (rh - 5.5) * SCALE >= 30 ? `M${b.maleNom} (${mCut})` : ''));
+                        });
+                    }
+                });
+                pieceEl.appendChild(mfLayer);
+            }
+            const overlay = el('div', {
+                style: 'position:relative;z-index:2;height:100%;padding:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;box-sizing:border-box;'
+            }, `
+        <div style="background:rgba(15,18,25,0.78);padding:2px 6px;border-radius:4px;line-height:1.25;">
           <strong>#${escHtml(p.jobNum)}</strong> • ${p.w}" × ${p.h}"
-          <div style="font-size:10px;color:#e5c07b;">${escHtml(p.color)}${grainBadge}</div>
+          <div style="font-size:9.5px;color:#e5c07b;">${escHtml(p.color)}${grainBadge}</div>
         </div>
       `);
 
-			const ctrl = el('div', {
-				style: 'display:flex;gap:3px;margin-top:3px;'
-			});
-			if (canRotate) {
-				ctrl.appendChild(el('button', {
-					className: 'btn',
-					style: 'padding:1px 6px;font-size:10px;',
-					title: 'Rotate 90°',
-					onclick: ev => {
-						ev.stopPropagation();
-						if (validSpot(s, p.x, p.y, p.h, p.w, p.id)) {
-							[p.w, p.h] = [p.h, p.w];
-							renderTplBeds();
-							pushTableState();
-						} else {
-							showToast('Not enough room to rotate piece here.');
-						}
-					}
-				}, '↻'));
-			}
-			ctrl.appendChild(el('button', {
-				className: 'btn',
-				style: 'padding:1px 6px;font-size:10px;',
-				title: 'Remove from table',
-				onclick: ev => {
-					ev.stopPropagation();
-					s.placed = s.placed.filter(x => x.id !== p.id);
-					const orig = tplPieces.get(p.jobId)?.find(x => x.id === p.pieceId);
-					if (orig) orig.rem++;
-					tables = tables.filter(t => t.placed.length > 0);
-					if (!tables.length) lockedColor = null;
-					renderTplPieces();
-					renderTplBeds();
-					pushTableState();
-				}
-			}, '✕'));
+            const ctrl = el('div', {
+                style: 'display:flex;gap:3px;margin-top:4px;'
+            });
+            if (variants.length > 1) {
+                ctrl.appendChild(el('button', {
+                    className: 'btn',
+                    style: 'padding:1px 6px;font-size:10px;background:#181c26;',
+                    title: `Cycle M/F Split (${vIdx + 1}/${variants.length})`,
+                    onclick: ev => {
+                        ev.stopPropagation();
+                        const nextIdx = (vIdx + 1) % variants.length;
+                        const nv = variants[nextIdx];
+                        const nw = isRot ? nv.h : nv.w;
+                        const nh = isRot ? nv.w : nv.h;
+                        if (validSpot(s, p.x, p.y, nw, nh, p.id)) {
+                            p.variants = variants;
+                            p.variantIdx = nextIdx;
+                            p.w = nw;
+                            p.h = nh;
+                            renderTplBeds();
+                            pushTableState();
+                        } else {
+                            showToast('Not enough room for next M/F layout here.');
+                        }
+                    }
+                }, `⇄ ${vIdx + 1}/${variants.length}`));
+            }
+            if (canRotate) {
+                ctrl.appendChild(el('button', {
+                    className: 'btn',
+                    style: 'padding:1px 6px;font-size:10px;background:#181c26;',
+                    title: 'Rotate 90°',
+                    onclick: ev => {
+                        ev.stopPropagation();
+                        if (validSpot(s, p.x, p.y, p.h, p.w, p.id)) {
+                            [p.w, p.h] = [p.h, p.w];
+                            p.rotated = !isRot;
+                            renderTplBeds();
+                            pushTableState();
+                        } else {
+                            showToast('Not enough room to rotate piece here.');
+                        }
+                    }
+                }, '↻'));
+            }
+            ctrl.appendChild(el('button', {
+                className: 'btn',
+                style: 'padding:1px 6px;font-size:10px;background:#181c26;',
+                title: 'Remove from table',
+                onclick: ev => {
+                    ev.stopPropagation();
+                    s.placed = s.placed.filter(x => x.id !== p.id);
+                    const orig = tplPieces.get(p.jobId)?.find(x => x.id === p.pieceId);
+                    if (orig) orig.rem++;
+                    tables = tables.filter(t => t.placed.length > 0);
+                    if (!tables.length) lockedColor = null;
+                    renderTplPieces();
+                    renderTplBeds();
+                    pushTableState();
+                }
+            }, '✕'));
 
-			pieceEl.appendChild(ctrl);
-			pieceEl.onpointerdown = e => {
-				if (e.target.closest('button')) return;
-				e.preventDefault();
-				const r = bed.getBoundingClientRect();
-				dragState = {
-					sheet: s,
-					part: p,
-					pieceEl,
-					bed,
-					offX: (e.clientX - r.left) / SCALE - p.x,
-					offY: (e.clientY - r.top) / SCALE - p.y
-				};
-			};
-			bed.appendChild(pieceEl);
-		});
+            overlay.appendChild(ctrl);
+            pieceEl.appendChild(overlay);
 
-		card.appendChild(bed);
-		wrap.appendChild(card);
-	});
+            pieceEl.onpointerdown = e => {
+                if (e.target.closest('button')) return;
+                e.preventDefault();
+                const r = bed.getBoundingClientRect();
+                dragState = {
+                    sheet: s,
+                    part: p,
+                    pieceEl,
+                    bed,
+                    offX: (e.clientX - r.left) / SCALE - p.x,
+                    offY: (e.clientY - r.top) / SCALE - p.y
+                };
+            };
+            bed.appendChild(pieceEl);
+        });
+
+        card.appendChild(bed);
+        wrap.appendChild(card);
+    });
 }
 
 function clearTables() {
-	tables = [];
-	lockedColor = null;
-	if (tplJob) reloadTplJobPieces(tplJob.id);
-	renderTplBeds();
-	pushTableState();
+    tables = [];
+    lockedColor = null;
+    if (tplJob) reloadTplJobPieces(tplJob.id);
+    renderTplBeds();
+    pushTableState();
 }
 
 function repackTables() {
-	const all = tables.flatMap(s => s.placed);
-	tables = [];
-	all.forEach(p => {
-		let ok = false;
-		for (const s of tables) {
-			const sp = findSpot(s, p.w, p.h);
-			if (sp) {
-				p.x = sp.x;
-				p.y = sp.y;
-				s.placed.push(p);
-				ok = true;
-				break;
-			}
-		}
-		if (!ok) {
-			p.x = BORDER;
-			p.y = BORDER;
-			tables.push({
-				num: tables.length + 1,
-				placed: [p]
-			});
-		}
-	});
-	renderTplBeds();
-	pushTableState();
+    const all = tables.flatMap(s => s.placed);
+    tables = [];
+    all.forEach(p => {
+        let ok = false;
+        for (const s of tables) {
+            const sp = findSpot(s, p.w, p.h);
+            if (sp) {
+                p.x = sp.x;
+                p.y = sp.y;
+                s.placed.push(p);
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) {
+            p.x = BORDER;
+            p.y = BORDER;
+            tables.push({
+                num: tables.length + 1,
+                placed: [p]
+            });
+        }
+    });
+    renderTplBeds();
+    pushTableState();
 }
 
 async function runTables(list) {
-	if (!list?.length) return;
-	const byJob = new Map();
-	list.flatMap(s => s.placed).forEach(p => {
-		if (!byJob.has(p.jobId)) byJob.set(p.jobId, {});
-		byJob.get(p.jobId)[p.pieceId] = (byJob.get(p.jobId)[p.pieceId] || 0) + 1;
-	});
-	let first = true;
-	for (const [jid, piece_runs] of byJob.entries()) {
-		const tablesCount = first ? list.length : 0;
-		first = false;
-		await apiFetch(`/api/jobs/${jid}/runs`, {
-			method: 'POST',
-			body: {
-				tables: tablesCount,
-				piece_runs
-			}
-		});
-	}
-	const ran = new Set(list);
-	tables = tables.filter(s => !ran.has(s));
-	if (!tables.length) lockedColor = null;
-	if (tplJob) await reloadTplJobPieces(tplJob.id);
-	renderTplBeds();
-	await pushTableState();
-	showToast('Table run recorded!');
+    if (!list?.length) return;
+    const byJob = new Map();
+    list.flatMap(s => s.placed).forEach(p => {
+        if (!byJob.has(p.jobId)) byJob.set(p.jobId, {});
+        byJob.get(p.jobId)[p.pieceId] = (byJob.get(p.jobId)[p.pieceId] || 0) + 1;
+    });
+    let first = true;
+    for (const [jid, piece_runs] of byJob.entries()) {
+        const tablesCount = first ? list.length : 0;
+        first = false;
+        await apiFetch(`/api/jobs/${jid}/runs`, {
+            method: 'POST',
+            body: {
+                tables: tablesCount,
+                piece_runs
+            }
+        });
+    }
+    const ran = new Set(list);
+    tables = tables.filter(s => !ran.has(s));
+    if (!tables.length) lockedColor = null;
+    if (tplJob) await reloadTplJobPieces(tplJob.id);
+    renderTplBeds();
+    await pushTableState();
+    showToast('Table run recorded!');
 }
 
 function exportSupportCsv() {
-	if (!tables.length) return showToast('No support pieces on table to export.');
-	let txt = 'Table,Job #,Piece W,Piece H,Color,X,Y\n';
-	tables.forEach((s, i) => s.placed.forEach(p => {
-		txt += `${i + 1},"${p.jobNum}",${p.w},${p.h},"${p.color}",${p.x},${p.y}\n`;
-	}));
-	const a = el('a', {
-		href: URL.createObjectURL(new Blob([txt], {
-			type: 'text/csv'
-		})),
-		download: 'base_support_cutlist.csv'
-	});
-	a.click();
+    if (!tables.length) return showToast('No support pieces on table to export.');
+    let txt = 'Table,Job #,Piece W,Piece H,Color,X,Y\n';
+    tables.forEach((s, i) => s.placed.forEach(p => {
+        txt += `${i + 1},"${p.jobNum}",${p.w},${p.h},"${p.color}",${p.x},${p.y}\n`;
+    }));
+    const a = el('a', {
+        href: URL.createObjectURL(new Blob([txt], {
+            type: 'text/csv'
+        })),
+        download: 'base_support_cutlist.csv'
+    });
+    a.click();
 }
 
 function renderHingeJobs() {
-	const box = $('hinge-jobs');
-	if (!box) return;
-	box.innerHTML = '';
-	allJobs.filter(j => isOpenStatus(j.status)).forEach(j => {
-		const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-		box.appendChild(el('div', {
-			className: 'card',
-			style: `cursor:pointer;border-color:${hingeJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
-			onclick: async () => {
-				hingeJob = j;
-				renderHingeJobs();
-				await renderHingeCalc();
-			}
-		}, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
-	});
+    const box = $('hinge-jobs');
+    if (!box) return;
+    box.innerHTML = '';
+    allJobs.filter(j => isOpenStatus(j.status)).forEach(j => {
+        const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
+        box.appendChild(el('div', {
+            className: 'card',
+            style: `cursor:pointer;border-color:${hingeJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
+            onclick: async () => {
+                hingeJob = j;
+                renderHingeJobs();
+                await renderHingeCalc();
+            }
+        }, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
+    });
 }
 
 let selectedDrillIdx = 0;
 
 async function renderHingeCalc() {
-	const pane = $('hinge-detail');
-	if (!pane) return;
-	if (!hingeJob) {
-		pane.innerHTML = '<span style="color:#aaa;">Select an active job on the left.</span>';
-		return;
-	}
+    const pane = $('hinge-detail');
+    if (!pane) return;
+    if (!hingeJob) {
+        pane.innerHTML = '<span style="color:#aaa;">Select an active job on the left.</span>';
+        return;
+    }
 
-	const drills = await (await apiFetch(`/api/jobs/${hingeJob.id}/drills?mm=${handleMM}`)).json();
-	if (selectedDrillIdx >= drills.length) selectedDrillIdx = 0;
+    const drills = await (await apiFetch(`/api/jobs/${hingeJob.id}/drills?mm=${handleMM}`)).json();
+    if (selectedDrillIdx >= drills.length) selectedDrillIdx = 0;
 
-	const presets = new Array(96, 128, 160, 192, 224, 256).map(mm =>
-		`<button class="${!isCustomMM && handleMM === mm ? 'btn-primary' : 'btn'}" onclick="isCustomMM=false;handleMM=${mm};renderHingeCalc();">${mm}mm</button>`
-	).join('');
+    const presets = new Array(96, 128, 160, 192, 224, 256).map(mm =>
+        `<button class="${!isCustomMM && handleMM === mm ? 'btn-primary' : 'btn'}" onclick="isCustomMM=false;handleMM=${mm};renderHingeCalc();">${mm}mm</button>`
+    ).join('');
 
-	const rows = drills.map((r, i) => {
-		const active = i === selectedDrillIdx;
-		const bg = active ? 'background:rgba(229,192,123,0.14);' : '';
-		if (!r.fits) {
-			return `<tr style="cursor:pointer;${bg}" onclick="selectedDrillIdx=${i};renderHingeCalc();"><td>${r.width}" × ${r.height}"</td><td>${r.quantity}</td><td colspan="4" style="color:#ff8fa3;">Handle wider than drawer</td></tr>`;
-		}
-		return `<tr style="cursor:pointer;border-bottom:1px solid #262a35;${bg}" onclick="selectedDrillIdx=${i};renderHingeCalc();">
+    const rows = drills.map((r, i) => {
+        const active = i === selectedDrillIdx;
+        const bg = active ? 'background:rgba(229,192,123,0.14);' : '';
+        if (!r.fits) {
+            return `<tr style="cursor:pointer;${bg}" onclick="selectedDrillIdx=${i};renderHingeCalc();"><td>${r.width}" × ${r.height}"</td><td>${r.quantity}</td><td colspan="4" style="color:#ff8fa3;">Handle wider than drawer</td></tr>`;
+        }
+        return `<tr style="cursor:pointer;border-bottom:1px solid #262a35;${bg}" onclick="selectedDrillIdx=${i};renderHingeCalc();">
       <td style="padding:6px 4px;"><strong>${r.width}" × ${r.height}"</strong></td>
       <td>${r.quantity}</td>
       <td>${escHtml(r.edge_offset_x)}</td>
@@ -947,28 +1169,28 @@ async function renderHingeCalc() {
       <td style="color:var(--green);">${escHtml(r.hole_1)}</td>
       <td style="color:var(--green);">${escHtml(r.hole_2)}</td>
     </tr>`;
-	}).join('');
+    }).join('');
 
-	let svgHtml = '';
-	const sel = drills[selectedDrillIdx];
-	if (sel) {
-		const L = sel.width,
-			H = sel.height,
-			sp = handleMM / 25.4;
-		const ox = Math.max(0, (L - sp) / 2);
-		const svgW = 540,
-			svgH = 240,
-			pad = 42;
-		const scale = Math.min((svgW - pad * 2) / L, (svgH - pad * 2) / H);
-		const dw = L * scale,
-			dh = H * scale;
-		const x0 = (svgW - dw) / 2,
-			y0 = (svgH - dh) / 2;
-		const h1x = x0 + ox * scale,
-			h2x = x0 + (L - ox) * scale,
-			hy = y0 + dh / 2;
+    let svgHtml = '';
+    const sel = drills[selectedDrillIdx];
+    if (sel) {
+        const L = sel.width,
+            H = sel.height,
+            sp = handleMM / 25.4;
+        const ox = Math.max(0, (L - sp) / 2);
+        const svgW = 540,
+            svgH = 240,
+            pad = 42;
+        const scale = Math.min((svgW - pad * 2) / L, (svgH - pad * 2) / H);
+        const dw = L * scale,
+            dh = H * scale;
+        const x0 = (svgW - dw) / 2,
+            y0 = (svgH - dh) / 2;
+        const h1x = x0 + ox * scale,
+            h2x = x0 + (L - ox) * scale,
+            hy = y0 + dh / 2;
 
-		svgHtml = `
+        svgHtml = `
       <div class="card" style="margin-top:14px;background:#12151d;border-color:var(--gold);">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
           <strong style="color:var(--gold);">Drawer Front Drill Blueprint — ${L}" × ${H}" (${handleMM}mm Pull)</strong>
@@ -991,9 +1213,9 @@ async function renderHingeCalc() {
           <text x="${x0 - 10}" y="${hy + 4}" fill="#ccc" font-size="11" text-anchor="end">${H}"</text>
         </svg>
       </div>`;
-	}
+    }
 
-	pane.innerHTML = `
+    pane.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <h3 style="margin:0;color:var(--gold);">${escHtml(hingeJob.job_name)} (#${escHtml(hingeJob.job_number)})</h3>
     </div>
@@ -1010,53 +1232,53 @@ async function renderHingeCalc() {
 }
 
 function exportHingeCsv() {
-	if (!hingeJob) return showToast('Select an active job first.');
-	downloadServerCsv(`/api/export/hinge/${hingeJob.id}.csv?mm=${handleMM}`, `drawer_drills_${hingeJob.job_number}.csv`);
+    if (!hingeJob) return showToast('Select an active job first.');
+    downloadServerCsv(`/api/export/hinge/${hingeJob.id}.csv?mm=${handleMM}`, `drawer_drills_${hingeJob.job_number}.csv`);
 }
 
 async function renderInventory() {
-	const res = await apiFetch('/api/inventory', {
-		cache: 'no-store'
-	});
-	if (!res.ok) return;
-	allInventory = await res.json();
-	const box = $('inv-list');
-	if (!box) return;
-	const q = ($('inv-search')?.value || '').trim().toLowerCase();
-	const cat = $('inv-cat')?.value || 'All';
-	box.innerHTML = '';
+    const res = await apiFetch('/api/inventory', {
+        cache: 'no-store'
+    });
+    if (!res.ok) return;
+    allInventory = await res.json();
+    const box = $('inv-list');
+    if (!box) return;
+    const q = ($('inv-search')?.value || '').trim().toLowerCase();
+    const cat = $('inv-cat')?.value || 'All';
+    box.innerHTML = '';
 
-	const totalValue = allInventory.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unit_cost) || 0), 0);
-	const filtered = allInventory.filter(it => {
-		const matchCat = cat === 'All' || String(it.category || '').toLowerCase() === cat.toLowerCase();
-		const matchQ = !q || it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q);
-		return matchCat && matchQ;
-	});
-	const filteredValue = filtered.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unit_cost) || 0), 0);
+    const totalValue = allInventory.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unit_cost) || 0), 0);
+    const filtered = allInventory.filter(it => {
+        const matchCat = cat === 'All' || String(it.category || '').toLowerCase() === cat.toLowerCase();
+        const matchQ = !q || it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q);
+        return matchCat && matchQ;
+    });
+    const filteredValue = filtered.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unit_cost) || 0), 0);
 
-	box.appendChild(el('div', {
-		style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin-bottom:10px;font-size:13px;'
-	}, `
+    box.appendChild(el('div', {
+        style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin-bottom:10px;font-size:13px;'
+    }, `
     <span>📦 Showing <strong>${filtered.length}</strong> SKU(s)</span>
     <span>Filtered Value: <strong style="color:#7dd3fc;">$${filteredValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
     <span>Total Warehouse Valuation: <strong style="color:var(--green);font-size:14.5px;">$${totalValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
   `));
 
-	if (!filtered.length) {
-		box.appendChild(el('div', {
-			style: 'padding:12px;color:#888;font-size:13px;'
-		}, 'No inventory items match the selected filter.'));
-		return;
-	}
+    if (!filtered.length) {
+        box.appendChild(el('div', {
+            style: 'padding:12px;color:#888;font-size:13px;'
+        }, 'No inventory items match the selected filter.'));
+        return;
+    }
 
-	filtered.forEach(it => {
-		const low = Number(it.quantity) <= Number(it.min_threshold);
-		const uCost = Number(it.unit_cost) || 0;
-		const rowVal = (Number(it.quantity) || 0) * uCost;
-		box.appendChild(el('div', {
-			className: 'card',
-			style: `border-color:${low ? '#ff6478' : '#2b303c'}`
-		}, `
+    filtered.forEach(it => {
+        const low = Number(it.quantity) <= Number(it.min_threshold);
+        const uCost = Number(it.unit_cost) || 0;
+        const rowVal = (Number(it.quantity) || 0) * uCost;
+        box.appendChild(el('div', {
+            className: 'card',
+            style: `border-color:${low ? '#ff6478' : '#2b303c'}`
+        }, `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div>
           <strong>${escHtml(it.name)}</strong> <span style="color:var(--gold)">[${escHtml(it.category)}]</span>
@@ -1073,136 +1295,136 @@ async function renderInventory() {
           <button class="btn" style="border-color:#ff6478;color:#ff8fa3;" onclick="delInv(${it.id})">Delete</button>
         </div>
       </div>`));
-	});
+    });
 }
 
 async function saveInvItem() {
-	const payload = {
-		id: parseInt($('inv-id').value, 10) || null,
-		name: $('inv-name').value.trim(),
-		category: $('inv-fcat').value,
-		quantity: parseFloat($('inv-qty').value) || 0,
-		unit: $('inv-unit').value.trim() || 'rolls',
-		min_threshold: parseFloat($('inv-min').value) || 0,
-		unit_cost: parseFloat($('inv-cost')?.value) || 0
-	};
-	const res = await apiFetch('/api/inventory', {
-		method: 'POST',
-		body: payload
-	});
-	if (!res.ok) return showToast('Could not save inventory item.');
-	$('inv-id').value = '';
-	$('inv-name').value = '';
-	if ($('inv-cost')) $('inv-cost').value = '';
-	$('inv-form')?.classList.add('hidden');
-	await renderInventory();
+    const payload = {
+        id: parseInt($('inv-id').value, 10) || null,
+        name: $('inv-name').value.trim(),
+        category: $('inv-fcat').value,
+        quantity: parseFloat($('inv-qty').value) || 0,
+        unit: $('inv-unit').value.trim() || 'rolls',
+        min_threshold: parseFloat($('inv-min').value) || 0,
+        unit_cost: parseFloat($('inv-cost')?.value) || 0
+    };
+    const res = await apiFetch('/api/inventory', {
+        method: 'POST',
+        body: payload
+    });
+    if (!res.ok) return showToast('Could not save inventory item.');
+    $('inv-id').value = '';
+    $('inv-name').value = '';
+    if ($('inv-cost')) $('inv-cost').value = '';
+    $('inv-form')?.classList.add('hidden');
+    await renderInventory();
 }
 
 function openInvForm() {
-	$('inv-form')?.classList.toggle('hidden');
+    $('inv-form')?.classList.toggle('hidden');
 }
 
 async function adjInv(id, delta) {
-	await apiFetch(`/api/inventory/${id}/adjust`, {
-		method: 'POST',
-		body: {
-			delta
-		}
-	});
-	await renderInventory();
+    await apiFetch(`/api/inventory/${id}/adjust`, {
+        method: 'POST',
+        body: {
+            delta
+        }
+    });
+    await renderInventory();
 }
 
 async function delInv(id) {
-	const res = await apiFetch('/api/inventory/' + id, {
-		method: 'DELETE'
-	});
-	if (!res.ok) {
-		const d = await res.json().catch(() => ({}));
-		return showToast(d.error || 'Could not delete inventory item.');
-	}
-	await renderInventory();
-	showToast('Inventory item deleted.');
+    const res = await apiFetch('/api/inventory/' + id, {
+        method: 'DELETE'
+    });
+    if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        return showToast(d.error || 'Could not delete inventory item.');
+    }
+    await renderInventory();
+    showToast('Inventory item deleted.');
 }
 
 function exportInventoryCsv() {
-	downloadServerCsv('/api/export/inventory.csv', 'thermo_shop_inventory.csv');
+    downloadServerCsv('/api/export/inventory.csv', 'thermo_shop_inventory.csv');
 }
 
 function connectSse() {
-	if (!authToken) return;
-	if (window.evtSource) window.evtSource.close();
-	window.evtSource = new EventSource(`${API_BASE}/api/events?token=${encodeURIComponent(authToken)}`);
-	window.evtSource.onmessage = async e => {
-		const msg = JSON.parse(e.data || '{}');
-		if (msg.alert) showToast(msg.alert);
-		if (msg.type === 'jobs') {
-			allJobs = await (await apiFetch('/api/jobs', {
-				cache: 'no-store'
-			})).json();
-			if (currentView === 'jobs') renderJobs();
-			if (currentView === 'templates') await loadTemplates();
-			if (currentView === 'hinge') renderHingeJobs();
-		}
-		if (msg.type === 'table' && currentView === 'templates') await pullTableState();
-		if (msg.type === 'inventory' && currentView === 'inventory') await renderInventory();
-		if (msg.type === 'chat') await renderChat(false);
-		if (msg.type === 'presence') await verifyAuthBoot();
-	};
+    if (!authToken) return;
+    if (window.evtSource) window.evtSource.close();
+    window.evtSource = new EventSource(`${API_BASE}/api/events?token=${encodeURIComponent(authToken)}`);
+    window.evtSource.onmessage = async e => {
+        const msg = JSON.parse(e.data || '{}');
+        if (msg.alert) showToast(msg.alert);
+        if (msg.type === 'jobs') {
+            allJobs = await (await apiFetch('/api/jobs', {
+                cache: 'no-store'
+            })).json();
+            if (currentView === 'jobs') renderJobs();
+            if (currentView === 'templates') await loadTemplates();
+            if (currentView === 'hinge') renderHingeJobs();
+        }
+        if (msg.type === 'table' && currentView === 'templates') await pullTableState();
+        if (msg.type === 'inventory' && currentView === 'inventory') await renderInventory();
+        if (msg.type === 'chat') await renderChat(false);
+        if (msg.type === 'presence') await verifyAuthBoot();
+    };
 }
 
 async function nav(v) {
-	currentView = v;
-	['hub', 'jobs', 'templates', 'hinge', 'inventory', 'analytics'].forEach(id => {
-		const el = $('view-' + id);
-		if (el) el.classList.toggle('hidden', id !== v);
-	});
-	if (v === 'jobs') {
-		allJobs = await (await apiFetch('/api/jobs', {
-			cache: 'no-store'
-		})).json();
-		renderJobs();
-	}
-	if (v === 'templates') return loadTemplates();
-	if (v === 'hinge') {
-		allJobs = await (await apiFetch('/api/jobs', {
-			cache: 'no-store'
-		})).json();
-		renderHingeJobs();
-	}
-	if (v === 'inventory') return renderInventory();
-	if (v === 'analytics') return loadAnalytics();
+    currentView = v;
+    ['hub', 'jobs', 'templates', 'hinge', 'inventory', 'analytics'].forEach(id => {
+        const el = $('view-' + id);
+        if (el) el.classList.toggle('hidden', id !== v);
+    });
+    if (v === 'jobs') {
+        allJobs = await (await apiFetch('/api/jobs', {
+            cache: 'no-store'
+        })).json();
+        renderJobs();
+    }
+    if (v === 'templates') return loadTemplates();
+    if (v === 'hinge') {
+        allJobs = await (await apiFetch('/api/jobs', {
+            cache: 'no-store'
+        })).json();
+        renderHingeJobs();
+    }
+    if (v === 'inventory') return renderInventory();
+    if (v === 'analytics') return loadAnalytics();
 }
 
 function openIncidentForm(kind) {
-	const box = $('incident-box');
-	if (!box) return;
-	$('incident-kind').value = kind;
-	$('incident-title').textContent = kind === 'service_call' ? '🛠 Log Service Call' : '↩ Log Go Back';
-	$('incident-reason').value = '';
-	$('incident-ccc').checked = false;
-	box.classList.remove('hidden');
-	$('incident-reason').focus();
+    const box = $('incident-box');
+    if (!box) return;
+    $('incident-kind').value = kind;
+    $('incident-title').textContent = kind === 'service_call' ? '🛠 Log Service Call' : '↩ Log Go Back';
+    $('incident-reason').value = '';
+    $('incident-ccc').checked = false;
+    box.classList.remove('hidden');
+    $('incident-reason').focus();
 }
 
 async function submitJobIncident(id) {
-	const kind = $('incident-kind').value;
-	const reason = $('incident-reason').value.trim();
-	const ccc_fault = $('incident-ccc').checked;
-	if (!reason) return showToast('Please enter a reason for the Go Back or Service Call.');
-	const res = await apiFetch(`/api/jobs/${id}/incident`, {
-		method: 'POST',
-		body: {
-			kind,
-			reason,
-			ccc_fault
-		}
-	});
-	const data = await res.json().catch(() => ({}));
-	if (!res.ok) return showToast(data.error || 'Could not save record.');
-	allJobs = await (await apiFetch('/api/jobs')).json();
-	jobTab = 'active';
-	await loadJobDetail(id);
-	showToast(kind === 'service_call' ? 'Service Call logged & job reopened.' : 'Go Back logged & job reopened.');
+    const kind = $('incident-kind').value;
+    const reason = $('incident-reason').value.trim();
+    const ccc_fault = $('incident-ccc').checked;
+    if (!reason) return showToast('Please enter a reason for the Go Back or Service Call.');
+    const res = await apiFetch(`/api/jobs/${id}/incident`, {
+        method: 'POST',
+        body: {
+            kind,
+            reason,
+            ccc_fault
+        }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(data.error || 'Could not save record.');
+    allJobs = await (await apiFetch('/api/jobs')).json();
+    jobTab = 'active';
+    await loadJobDetail(id);
+    showToast(kind === 'service_call' ? 'Service Call logged & job reopened.' : 'Go Back logged & job reopened.');
 }
 
 let currentAnalyticsPeriod = 'week';
@@ -1210,37 +1432,37 @@ let currentAnalyticsPeriod = 'week';
 let sessionStartMs = Date.now();
 
 setInterval(() => {
-	if (authToken && !document.hidden) {
-		apiFetch('/api/telemetry/ping', {
-			method: 'POST'
-		}).catch(() => {});
-	}
+    if (authToken && !document.hidden) {
+        apiFetch('/api/telemetry/ping', {
+            method: 'POST'
+        }).catch(() => {});
+    }
 }, 15000);
 
 function fmtDuration(secs) {
-	const h = Math.floor(secs / 3600);
-	const m = Math.floor((secs % 3600) / 60);
-	return h > 0 ? `${h}h ${m}m` : `${m}m ${secs % 60}s`;
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    return h > 0 ? `${h}h ${m}m` : `${m}m ${secs % 60}s`;
 }
 
 const CHART_PALETTE = ['#e5c07b', '#7dd3fc', '#86efac', '#c4b5fd', '#fda4af', '#fcd34d', '#67e8f9', '#f9a8d4'];
 
 function buildDonutSvg(breakdown) {
-	if (!breakdown.length) {
-		return `<div style="width:170px;height:170px;border-radius:50%;border:14px solid #252936;display:flex;align-items:center;justify-content:center;color:#777;font-size:12px;">No Data</div>`;
-	}
-	const totalJobsSum = breakdown.reduce((acc, c) => acc + c.job_count, 0) || 1;
-	const r = 64,
-		cx = 85,
-		cy = 85,
-		circ = 2 * Math.PI * r;
-	let offset = 0;
+    if (!breakdown.length) {
+        return `<div style="width:170px;height:170px;border-radius:50%;border:14px solid #252936;display:flex;align-items:center;justify-content:center;color:#777;font-size:12px;">No Data</div>`;
+    }
+    const totalJobsSum = breakdown.reduce((acc, c) => acc + c.job_count, 0) || 1;
+    const r = 64,
+        cx = 85,
+        cy = 85,
+        circ = 2 * Math.PI * r;
+    let offset = 0;
 
-	const slices = breakdown.map((item, idx) => {
-		const frac = item.job_count / totalJobsSum;
-		const dash = frac * circ;
-		const col = CHART_PALETTE[idx % CHART_PALETTE.length];
-		const seg = `<circle r="${r}" cx="${cx}" cy="${cy}" fill="transparent" stroke="${col}" stroke-width="20"
+    const slices = breakdown.map((item, idx) => {
+        const frac = item.job_count / totalJobsSum;
+        const dash = frac * circ;
+        const col = CHART_PALETTE[idx % CHART_PALETTE.length];
+        const seg = `<circle r="${r}" cx="${cx}" cy="${cy}" fill="transparent" stroke="${col}" stroke-width="20"
       stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}"
       stroke-dashoffset="${(-offset).toFixed(2)}"
       transform="rotate(-90 ${cx} ${cy})"
@@ -1249,11 +1471,11 @@ function buildDonutSvg(breakdown) {
       onmouseleave="$('donut-hover-lbl').textContent='Hover slice for %'">
       <title>${escHtml(item.color)} — ${item.job_pct}% of jobs (${item.job_count} jobs, ${item.pieces_count} pcs)</title>
     </circle>`;
-		offset += dash;
-		return seg;
-	}).join('');
+        offset += dash;
+        return seg;
+    }).join('');
 
-	return `
+    return `
     <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
       <svg width="170" height="170" viewBox="0 0 170 170">
         <circle r="${r}" cx="${cx}" cy="${cy}" fill="transparent" stroke="#1e222d" stroke-width="20"></circle>
@@ -1266,89 +1488,89 @@ function buildDonutSvg(breakdown) {
 }
 
 async function loadAnalytics(period = currentAnalyticsPeriod) {
-	currentAnalyticsPeriod = period;
-	document.querySelectorAll('#analytics-tabs button').forEach(b => {
-		b.className = b.getAttribute('data-period') === period ? 'btn-primary' : 'btn';
-	});
-	const box = $('analytics-body');
-	if (!box) return;
+    currentAnalyticsPeriod = period;
+    document.querySelectorAll('#analytics-tabs button').forEach(b => {
+        b.className = b.getAttribute('data-period') === period ? 'btn-primary' : 'btn';
+    });
+    const box = $('analytics-body');
+    if (!box) return;
 
-	const res = await apiFetch(`/api/analytics?period=${encodeURIComponent(period)}`, {
-		cache: 'no-store'
-	});
-	if (!res.ok) {
-		box.innerHTML = '<span style="color:#ff8fa3;">Failed to load analytics.</span>';
-		return;
-	}
-	const payload = await res.json();
-	const d = payload.report || payload;
-	const t = payload.telemetry || {};
-	const thisSessionSecs = Math.floor((Date.now() - sessionStartMs) / 1000);
-	const breakdown = Array.isArray(d.color_breakdown) ? d.color_breakdown : [];
+    const res = await apiFetch(`/api/analytics?period=${encodeURIComponent(period)}`, {
+        cache: 'no-store'
+    });
+    if (!res.ok) {
+        box.innerHTML = '<span style="color:#ff8fa3;">Failed to load analytics.</span>';
+        return;
+    }
+    const payload = await res.json();
+    const d = payload.report || payload;
+    const t = payload.telemetry || {};
+    const thisSessionSecs = Math.floor((Date.now() - sessionStartMs) / 1000);
+    const breakdown = Array.isArray(d.color_breakdown) ? d.color_breakdown : [];
 
-	const metrics = [{
-			label: 'Jobs Ran',
-			val: d.jobs_ran,
-			sub: `Out of ${d.total_all_time_jobs ?? 0} total shop jobs created`,
-			color: 'var(--gold)'
-		},
-		{
-			label: 'Tables Ran',
-			val: d.tables_ran,
-			sub: 'Full or partial 100" × 46" beds pressed',
-			color: 'var(--gold)'
-		},
-		{
-			label: 'Pieces Ran',
-			val: d.pieces_ran,
-			sub: 'Individual MDF components completed',
-			color: 'var(--green)'
-		},
-		{
-			label: 'Square Footage in Material (MDF) Ran',
-			val: `${d.mdf_sq_ft} sq ft`,
-			sub: 'Net surface area pressed',
-			color: 'var(--green)'
-		},
-		{
-			label: 'Yards of Thermofoil Ran',
-			val: `${d.thermofoil_yards} yds`,
-			sub: 'Calculated at 3 yards per table run',
-			color: '#7dd3fc'
-		},
-		{
-			label: 'Total Material Cost Ran',
-			val: `$${Number(d.material_cost_ran || 0).toFixed(2)}`,
-			sub: 'MDF sheets + Thermofoil rolls consumed in period',
-			color: 'var(--green)'
-		},
-		{
-			label: 'Avg Cost per Pressed Table',
-			val: `$${Number(d.avg_cost_per_table || 0).toFixed(2)}`,
-			sub: 'Average material spend per 100" × 46" bed run',
-			color: '#7dd3fc'
-		},
-		{
-			label: 'Estimated Rework Loss',
-			val: `$${Number(d.estimated_rework_loss || 0).toFixed(2)}`,
-			sub: 'Material cost attributed to Go Backs & Service Calls',
-			color: '#ff8fa3'
-		},
-		{
-			label: 'Go Backs (All-Time Job Rate)',
-			val: `${d.go_backs} (${d.go_back_job_pct ?? 0}%)`,
-			sub: `${d.go_back_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.go_backs_ccc}`,
-			color: '#e5c07b'
-		},
-		{
-			label: 'Service Calls (All-Time Job Rate)',
-			val: `${d.service_calls} (${d.service_call_job_pct ?? 0}%)`,
-			sub: `${d.service_call_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.service_calls_ccc}`,
-			color: '#ff8fa3'
-		}
-	];
+    const metrics = [{
+            label: 'Jobs Ran',
+            val: d.jobs_ran,
+            sub: `Out of ${d.total_all_time_jobs ?? 0} total shop jobs created`,
+            color: 'var(--gold)'
+        },
+        {
+            label: 'Tables Ran',
+            val: d.tables_ran,
+            sub: 'Full or partial 100" × 46" beds pressed',
+            color: 'var(--gold)'
+        },
+        {
+            label: 'Pieces Ran',
+            val: d.pieces_ran,
+            sub: 'Individual MDF components completed',
+            color: 'var(--green)'
+        },
+        {
+            label: 'Square Footage in Material (MDF) Ran',
+            val: `${d.mdf_sq_ft} sq ft`,
+            sub: 'Net surface area pressed',
+            color: 'var(--green)'
+        },
+        {
+            label: 'Yards of Thermofoil Ran',
+            val: `${d.thermofoil_yards} yds`,
+            sub: 'Calculated at 3 yards per table run',
+            color: '#7dd3fc'
+        },
+        {
+            label: 'Total Material Cost Ran',
+            val: `$${Number(d.material_cost_ran || 0).toFixed(2)}`,
+            sub: 'MDF sheets + Thermofoil rolls consumed in period',
+            color: 'var(--green)'
+        },
+        {
+            label: 'Avg Cost per Pressed Table',
+            val: `$${Number(d.avg_cost_per_table || 0).toFixed(2)}`,
+            sub: 'Average material spend per 100" × 46" bed run',
+            color: '#7dd3fc'
+        },
+        {
+            label: 'Estimated Rework Loss',
+            val: `$${Number(d.estimated_rework_loss || 0).toFixed(2)}`,
+            sub: 'Material cost attributed to Go Backs & Service Calls',
+            color: '#ff8fa3'
+        },
+        {
+            label: 'Go Backs (All-Time Job Rate)',
+            val: `${d.go_backs} (${d.go_back_job_pct ?? 0}%)`,
+            sub: `${d.go_back_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.go_backs_ccc}`,
+            color: '#e5c07b'
+        },
+        {
+            label: 'Service Calls (All-Time Job Rate)',
+            val: `${d.service_calls} (${d.service_call_job_pct ?? 0}%)`,
+            sub: `${d.service_call_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.service_calls_ccc}`,
+            color: '#ff8fa3'
+        }
+    ];
 
-	const listRows = metrics.map(m => `
+    const listRows = metrics.map(m => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:11px 16px;border-bottom:1px solid #232734;">
       <div>
         <div style="font-size:13.5px;font-weight:600;color:#f3f4f6;">${m.label}</div>
@@ -1357,10 +1579,10 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
       <div style="font-size:17px;font-weight:700;color:${m.color};font-variant-numeric:tabular-nums;">${m.val}</div>
     </div>`).join('');
 
-	const colorBarsHtml = breakdown.length ?
-		breakdown.map((c, idx) => {
-			const barCol = CHART_PALETTE[idx % CHART_PALETTE.length];
-			return `
+    const colorBarsHtml = breakdown.length ?
+        breakdown.map((c, idx) => {
+            const barCol = CHART_PALETTE[idx % CHART_PALETTE.length];
+            return `
           <div style="padding:9px 14px;border-bottom:1px solid #202430;">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;margin-bottom:4px;">
               <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${barCol};margin-right:6px;"></span><strong>${escHtml(c.color)}</strong></span>
@@ -1370,14 +1592,14 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
               <div style="height:100%;width:${Math.min(100, c.job_pct)}%;background:${barCol};border-radius:4px;"></div>
             </div>
           </div>`;
-		}).join('') :
-		'<div style="padding:12px 14px;color:#777;font-size:12.5px;">No thermofoil colors ran in this timeframe.</div>';
+        }).join('') :
+        '<div style="padding:12px 14px;color:#777;font-size:12.5px;">No thermofoil colors ran in this timeframe.</div>';
 
-	const ftrPct = d.first_time_right_pct ?? 100;
-	const gbPct = d.go_back_job_pct ?? 0;
-	const scPct = d.service_call_job_pct ?? 0;
+    const ftrPct = d.first_time_right_pct ?? 100;
+    const gbPct = d.go_back_job_pct ?? 0;
+    const scPct = d.service_call_job_pct ?? 0;
 
-	box.innerHTML = `
+    box.innerHTML = `
     <div style="max-width:840px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
       <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;background:#14171f;border:1px solid #282d3c;border-radius:8px;padding:8px 14px;font-size:12px;color:#9ca3af;">
         <span>👁 Visits: <strong style="color:#e5e7eb;">${t.visits ?? 1}</strong></span>
@@ -1429,128 +1651,128 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
 const bedTimers = new Map();
 
 function playTimerChime() {
-	try {
-		const ctx = new(window.AudioContext || window.webkitAudioContext)();
-		[880, 1174.66].forEach((freq, i) => {
-			const osc = ctx.createOscillator();
-			const gain = ctx.createGain();
-			osc.frequency.value = freq;
-			gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
-			gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.4);
-			osc.connect(gain);
-			gain.connect(ctx.destination);
-			osc.start(ctx.currentTime + i * 0.18);
-			osc.stop(ctx.currentTime + i * 0.18 + 0.42);
-		});
-	} catch (_) {}
+    try {
+        const ctx = new(window.AudioContext || window.webkitAudioContext)();
+        [880, 1174.66].forEach((freq, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.4);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + i * 0.18);
+            osc.stop(ctx.currentTime + i * 0.18 + 0.42);
+        });
+    } catch (_) {}
 }
 
 function startBedTimer(tableNum, mode, defaultSec, label) {
-	bedTimers.set(tableNum, {
-		mode,
-		remSec: defaultSec,
-		running: true,
-		label
-	});
-	renderTplBeds();
+    bedTimers.set(tableNum, {
+        mode,
+        remSec: defaultSec,
+        running: true,
+        label
+    });
+    renderTplBeds();
 }
 
 function stopBedTimer(tableNum) {
-	bedTimers.delete(tableNum);
-	renderTplBeds();
+    bedTimers.delete(tableNum);
+    renderTplBeds();
 }
 
 setInterval(() => {
-	let dirty = false;
-	for (const [tNum, t] of bedTimers.entries()) {
-		if (!t.running) continue;
-		t.remSec = Math.max(0, t.remSec - 1);
-		dirty = true;
-		if (t.remSec === 0) {
-			t.running = false;
-			playTimerChime();
-			showToast(`⏰ Table #${tNum}: ${t.label} complete!`);
-		}
-	}
-	if (dirty && currentView === 'templates') renderTplBeds();
+    let dirty = false;
+    for (const [tNum, t] of bedTimers.entries()) {
+        if (!t.running) continue;
+        t.remSec = Math.max(0, t.remSec - 1);
+        dirty = true;
+        if (t.remSec === 0) {
+            t.running = false;
+            playTimerChime();
+            showToast(`⏰ Table #${tNum}: ${t.label} complete!`);
+        }
+    }
+    if (dirty && currentView === 'templates') renderTplBeds();
 }, 1000);
 
 async function autoNestRemaining() {
-	if (!tplJob) return showToast('Select an active job on the left first.');
-	const list = tplPieces.get(tplJob.id) || [];
-	const candidates = list
-		.filter(p => p.rem > 0)
-		.map(p => {
-			const v0 = p.variants?.at(0) || {
-				w: p.sup_w,
-				h: p.sup_h
-			};
-			return {
-				jobId: tplJob.id,
-				jobNum: tplJob.job_number,
-				pieceId: p.id,
-				color: p.color,
-				w: v0.w,
-				h: v0.h,
-				rem: p.rem,
-				grain: !!p.wood_grain,
-				vgrain: !!p.vertical_grain
-			};
-		});
-	if (!candidates.length) return showToast('No remaining pieces to auto-nest for this job.');
+    if (!tplJob) return showToast('Select an active job on the left first.');
+    const list = tplPieces.get(tplJob.id) || [];
+    const candidates = list
+        .filter(p => p.rem > 0)
+        .map(p => {
+            const v0 = p.variants?.at(0) || {
+                w: p.sup_w,
+                h: p.sup_h
+            };
+            return {
+                jobId: tplJob.id,
+                jobNum: tplJob.job_number,
+                pieceId: p.id,
+                color: p.color,
+                w: v0.w,
+                h: v0.h,
+                rem: p.rem,
+                grain: !!p.wood_grain,
+                vgrain: !!p.vertical_grain
+            };
+        });
+    if (!candidates.length) return showToast('No remaining pieces to auto-nest for this job.');
 
-	const res = await apiFetch('/api/nest/auto', {
-		method: 'POST',
-		body: {
-			tables,
-			lockedColor,
-			candidates
-		}
-	});
-	if (!res.ok) return showToast('Auto-nest failed.');
-	const data = await res.json();
-	tables = data.tables || [];
-	lockedColor = data.lockedColor || null;
-	await reloadTplJobPieces(tplJob.id);
-	renderTplBeds();
-	showToast(`Auto-nested ${data.placed_count} piece(s) across ${tables.length} press bed(s).`);
+    const res = await apiFetch('/api/nest/auto', {
+        method: 'POST',
+        body: {
+            tables,
+            lockedColor,
+            candidates
+        }
+    });
+    if (!res.ok) return showToast('Auto-nest failed.');
+    const data = await res.json();
+    tables = data.tables || [];
+    lockedColor = data.lockedColor || null;
+    await reloadTplJobPieces(tplJob.id);
+    renderTplBeds();
+    showToast(`Auto-nested ${data.placed_count} piece(s) across ${tables.length} press bed(s).`);
 }
 
 async function openAdminConsole() {
-	const modal = $('admin-modal');
-	const body = $('admin-console-body');
-	if (!modal || !body) return;
-	modal.classList.remove('hidden');
-	body.innerHTML = '<div style="padding:16px;color:#aaa;">Verifying SHA-256 audit hash chain...</div>';
+    const modal = $('admin-modal');
+    const body = $('admin-console-body');
+    if (!modal || !body) return;
+    modal.classList.remove('hidden');
+    body.innerHTML = '<div style="padding:16px;color:#aaa;">Verifying SHA-256 audit hash chain...</div>';
 
-	const [auditRes, usersRes] = await Promise.all([
-		apiFetch('/api/audit', {
-			cache: 'no-store'
-		}),
-		apiFetch('/api/admin/users', {
-			cache: 'no-store'
-		})
-	]);
+    const [auditRes, usersRes] = await Promise.all([
+        apiFetch('/api/audit', {
+            cache: 'no-store'
+        }),
+        apiFetch('/api/admin/users', {
+            cache: 'no-store'
+        })
+    ]);
 
-	if (!auditRes.ok || !usersRes.ok) {
-		body.innerHTML = '<div style="padding:16px;color:#ff8fa3;">Admin access required to view the Security &amp; Audit Console.</div>';
-		return;
-	}
+    if (!auditRes.ok || !usersRes.ok) {
+        body.innerHTML = '<div style="padding:16px;color:#ff8fa3;">Admin access required to view the Security &amp; Audit Console.</div>';
+        return;
+    }
 
-	const auditData = await auditRes.json();
-	const users = await usersRes.json();
-	const v = auditData.verify || {};
-	const entries = Array.isArray(auditData.entries) ? auditData.entries : [];
+    const auditData = await auditRes.json();
+    const users = await usersRes.json();
+    const v = auditData.verify || {};
+    const entries = Array.isArray(auditData.entries) ? auditData.entries : [];
 
-	const chainBanner = v.valid ?
-		`<div style="padding:10px 14px;border-radius:8px;background:rgba(74,222,128,0.12);border:1px solid var(--green);color:var(--green);margin-bottom:12px;font-size:13px;">
+    const chainBanner = v.valid ?
+        `<div style="padding:10px 14px;border-radius:8px;background:rgba(74,222,128,0.12);border:1px solid var(--green);color:var(--green);margin-bottom:12px;font-size:13px;">
          ✓ <strong>SHA-256 Audit Chain Verified:</strong> ${v.total_entries} immutable entries • Head Hash: <code style="font-size:11px;color:#e5e7eb;">${escHtml(String(v.head_hash || '').slice(0, 24))}…</code>
        </div>` :
-		`<div style="padding:10px 14px;border-radius:8px;background:rgba(220,38,38,0.2);border:1px solid #dc2626;color:#ff8fa3;margin-bottom:12px;font-size:13px;">
+        `<div style="padding:10px 14px;border-radius:8px;background:rgba(220,38,38,0.2);border:1px solid #dc2626;color:#ff8fa3;margin-bottom:12px;font-size:13px;">
          ⚠ <strong>AUDIT CHAIN TAMPER ALERT:</strong> Verification failed at sequence #${v.broken_at_seq ?? '?'}!
        </div>`;
 
-	const userRows = users.map(u => `
+    const userRows = users.map(u => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #232734;font-size:13px;">
       <div><strong>${escHtml(u.username)}</strong> <span style="color:#888;font-size:11px;">(Joined ${escHtml(u.created_at)})</span></div>
       <select onchange="setOperatorRole('${escHtml(u.username)}', this.value)" style="background:#14161c;color:#fff;border:1px solid #4a5060;border-radius:5px;padding:4px 8px;">
@@ -1560,8 +1782,8 @@ async function openAdminConsole() {
       </select>
     </div>`).join('');
 
-	const auditRows = entries.length ?
-		entries.map(e => `
+    const auditRows = entries.length ?
+        entries.map(e => `
         <div style="padding:8px 12px;border-bottom:1px solid #202430;font-size:12px;">
           <div style="display:flex;justify-content:space-between;color:var(--gold);">
             <span><strong>#${e.seq} ${escHtml(e.action)}</strong> • ${escHtml(e.target)}</span>
@@ -1570,9 +1792,9 @@ async function openAdminConsole() {
           <div style="color:#d1d5db;margin-top:2px;">${escHtml(e.details)}</div>
           <div style="color:#6b7280;font-size:10.5px;font-family:monospace;margin-top:2px;">SHA-256: ${escHtml(e.entry_hash)}</div>
         </div>`).join('') :
-		'<div style="padding:12px;color:#777;font-size:12px;">No audit events recorded yet.</div>';
+        '<div style="padding:12px;color:#777;font-size:12px;">No audit events recorded yet.</div>';
 
-	body.innerHTML = `
+    body.innerHTML = `
     ${chainBanner}
     <div class="card" style="padding:0;margin-bottom:12px;overflow:hidden;">
       <div style="padding:8px 12px;background:#161922;border-bottom:1px solid #2c3140;font-size:12px;font-weight:700;color:var(--gold);text-transform:uppercase;">Operator Roles (RBAC)</div>
@@ -1585,51 +1807,51 @@ async function openAdminConsole() {
 }
 
 async function setOperatorRole(username, role) {
-	const res = await apiFetch('/api/admin/users/role', {
-		method: 'POST',
-		body: {
-			username,
-			role
-		}
-	});
-	const d = await res.json().catch(() => ({}));
-	if (!res.ok) {
-		showToast(d.error || 'Could not update role.');
-		return openAdminConsole();
-	}
-	showToast(`Updated ${username} to ${role.toUpperCase()}.`);
-	await openAdminConsole();
+    const res = await apiFetch('/api/admin/users/role', {
+        method: 'POST',
+        body: {
+            username,
+            role
+        }
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        showToast(d.error || 'Could not update role.');
+        return openAdminConsole();
+    }
+    showToast(`Updated ${username} to ${role.toUpperCase()}.`);
+    await openAdminConsole();
 }
 
 async function triggerHotBackup() {
-	const res = await apiFetch('/api/backup', {
-		method: 'POST'
-	});
-	const d = await res.json().catch(() => ({}));
-	if (!res.ok) return showToast(d.error || 'Backup failed.');
-	showToast(`SQLite Hot Backup saved: ${d.path}`);
-	await openAdminConsole();
+    const res = await apiFetch('/api/backup', {
+        method: 'POST'
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(d.error || 'Backup failed.');
+    showToast(`SQLite Hot Backup saved: ${d.path}`);
+    await openAdminConsole();
 }
 
 async function refreshReorderBell() {
-	if (!authToken) return;
-	const res = await apiFetch('/api/reorder-alerts', {
-		cache: 'no-store'
-	});
-	if (!res.ok) return;
-	const list = await res.json();
-	const unread = list.filter(a => !a.acknowledged).length;
-	const btn = $('reorder-bell-btn');
-	if (btn) {
-		btn.innerHTML = unread > 0 ?
-			`🔔 <span style="color:#ff8fa3;font-weight:700;">Reorder Alerts (${unread})</span>` :
-			'🔔 Alerts (0)';
-		btn.style.borderColor = unread > 0 ? '#dc2626' : '#f59e0b';
-	}
-	const box = $('reorder-alerts-list');
-	if (box) {
-		box.innerHTML = list.length ?
-			list.map(a => `
+    if (!authToken) return;
+    const res = await apiFetch('/api/reorder-alerts', {
+        cache: 'no-store'
+    });
+    if (!res.ok) return;
+    const list = await res.json();
+    const unread = list.filter(a => !a.acknowledged).length;
+    const btn = $('reorder-bell-btn');
+    if (btn) {
+        btn.innerHTML = unread > 0 ?
+            `🔔 <span style="color:#ff8fa3;font-weight:700;">Reorder Alerts (${unread})</span>` :
+            '🔔 Alerts (0)';
+        btn.style.borderColor = unread > 0 ? '#dc2626' : '#f59e0b';
+    }
+    const box = $('reorder-alerts-list');
+    if (box) {
+        box.innerHTML = list.length ?
+            list.map(a => `
           <div style="padding:10px 12px;border-bottom:1px solid #232734;background:${a.acknowledged ? 'transparent' : 'rgba(220,38,38,0.12)'};">
             <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#9ca3af;">
               <span>${a.acknowledged ? '✓ Acknowledged' : '🔴 ACTION NEEDED'}</span>
@@ -1637,30 +1859,30 @@ async function refreshReorderBell() {
             </div>
             <div style="font-size:13px;color:#f3f4f6;margin-top:3px;">${escHtml(a.message)}</div>
           </div>`).join('') :
-			'<div style="padding:14px;color:#888;font-size:13px;">No low-stock or roll reorder alerts logged.</div>';
-	}
+            '<div style="padding:14px;color:#888;font-size:13px;">No low-stock or roll reorder alerts logged.</div>';
+    }
 }
 
 async function toggleReorderAlerts() {
-	const m = $('reorder-alerts-modal');
-	if (!m) return;
-	m.classList.remove('hidden');
-	await refreshReorderBell();
+    const m = $('reorder-alerts-modal');
+    if (!m) return;
+    m.classList.remove('hidden');
+    await refreshReorderBell();
 }
 
 async function ackReorderAlerts() {
-	await apiFetch('/api/reorder-alerts/ack', {
-		method: 'POST'
-	});
-	await refreshReorderBell();
-	showToast('All reorder alerts marked as read.');
+    await apiFetch('/api/reorder-alerts/ack', {
+        method: 'POST'
+    });
+    await refreshReorderBell();
+    showToast('All reorder alerts marked as read.');
 }
 
 window.bootWorkshop = async function() {
-	$('view-hub')?.classList.remove('hidden');
-	connectSse();
-	await pullTableState();
-	await renderChat();
-	await nav('hub');
+    $('view-hub')?.classList.remove('hidden');
+    connectSse();
+    await pullTableState();
+    await renderChat();
+    await nav('hub');
 };
 window.bootWorkshop();
