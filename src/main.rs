@@ -1879,10 +1879,27 @@ async fn run_axum_server() {
 }
 
 fn main() {
+  #[cfg(target_os = "linux")]
+  {
+    if std::env::var("GDK_BACKEND").is_err() {
+      unsafe { std::env::set_var("GDK_BACKEND", "x11"); }
+    }
+    if std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").is_err() {
+      unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1"); }
+    }
+  }
+
   std::thread::spawn(|| {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(run_axum_server());
   });
+
+  for _ in 0..50 {
+    if std::net::TcpStream::connect("127.0.0.1:3000").is_ok() {
+      break;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+  }
 
   let event_loop = EventLoop::new();
   let window = WindowBuilder::new()
@@ -1893,8 +1910,22 @@ fn main() {
 
   let mut web_ctx =
     WebContext::new(Some(std::env::temp_dir().join("thermo_ts_webview2")));
+
+  #[cfg(target_os = "linux")]
+  let _webview = {
+    use tao::platform::unix::WindowExtUnix;
+    use wry::WebViewBuilderExtUnix;
+    let vbox = window.default_vbox().unwrap();
+    WebViewBuilder::with_web_context(&mut web_ctx)
+      .with_url("http://127.0.0.1:3000")
+      .with_devtools(true)
+      .build_gtk(vbox)
+      .unwrap()
+  };
+
+  #[cfg(not(target_os = "linux"))]
   let _webview = WebViewBuilder::with_web_context(&mut web_ctx)
-    .with_url("http://localhost:3000")
+    .with_url("http://127.0.0.1:3000")
     .with_devtools(true)
     .build(&window)
     .unwrap();
