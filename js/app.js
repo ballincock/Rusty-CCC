@@ -619,8 +619,11 @@ async function pullTableState() {
     tables = Array.isArray(data.tables) ? data.tables : [];
     lockedColor = data.lockedColor || null;
     if (currentView === 'templates') {
-        if (tplJob) await reloadTplJobPieces(tplJob.id);
-        else renderTplPieces();
+        const jids = new Set([...selectedTplJobs, ...(tplJob ? [tplJob.id] : [])]);
+        for (const jid of jids) {
+            await reloadTplJobPieces(jid);
+        }
+        if (!jids.size) renderTplPieces();
         renderTplBeds();
     }
 }
@@ -966,7 +969,7 @@ function renderTplBeds() {
                     const rh = isRot ? bw : bh;
                     const fVertical = isRot ? !activeVar.fAlongH : activeVar.fAlongH;
                     const mCut = Math.max(0.5, b.maleNom - 5.5);
-
+                    
                     mfLayer.appendChild(el('div', {
                         style: `position:absolute;left:${rx * SCALE}px;top:${ry * SCALE}px;width:${rw * SCALE}px;height:${rh * SCALE}px;` +
                             `border:1px solid rgba(255,255,255,0.18);box-sizing:border-box;`
@@ -1101,12 +1104,16 @@ function renderTplBeds() {
     });
 }
 
-function clearTables() {
+async function clearTables() {
     tables = [];
     lockedColor = null;
-    if (tplJob) reloadTplJobPieces(tplJob.id);
+    const jids = new Set([...selectedTplJobs, ...(tplJob ? [tplJob.id] : [])]);
+    for (const jid of jids) {
+        await reloadTplJobPieces(jid);
+    }
+    if (!jids.size) renderTplPieces();
     renderTplBeds();
-    pushTableState();
+    await pushTableState();
 }
 
 function repackTables() {
@@ -1413,8 +1420,10 @@ function exportInventoryCsv() {
 function connectSse() {
     if (!authToken) return;
     if (window.evtSource) window.evtSource.close();
-    window.evtSource = new EventSource(`${API_BASE}/api/events?token=${encodeURIComponent(authToken)}`);
+    const base = (typeof API_BASE !== 'undefined' && API_BASE) ? API_BASE : '';
+    window.evtSource = new EventSource(`${base}/api/events?token=${encodeURIComponent(authToken)}`);
     window.evtSource.onmessage = async e => {
+        if (suppressSse) return;
         const msg = JSON.parse(e.data || '{}');
         if (msg.alert) showToast(msg.alert);
         if (msg.type === 'jobs') {
@@ -1429,6 +1438,10 @@ function connectSse() {
         if (msg.type === 'inventory' && currentView === 'inventory') await renderInventory();
         if (msg.type === 'chat') await renderChat(false);
         if (msg.type === 'presence') await verifyAuthBoot();
+    };
+    window.evtSource.onerror = () => {
+        if (window.evtSource) window.evtSource.close();
+        setTimeout(connectSse, 2000);
     };
 }
 
@@ -1758,8 +1771,7 @@ setInterval(() => {
 }, 1000);
 
 async function autoNestRemaining() {
-    const jobIds = selectedTplJobs.size ?
-        [...selectedTplJobs] :
+    const jobIds = selectedTplJobs.size ? [...selectedTplJobs] :
         (tplJob ? [tplJob.id] : []);
     if (!jobIds.length) return showToast('Select one or more active jobs on the left first.');
 
