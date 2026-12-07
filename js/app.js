@@ -461,21 +461,74 @@ async function loadTemplates() {
     await pullTableState();
 }
 
+const selectedTplJobs = new Set();
+
 function renderTplJobs() {
     const box = $('tpl-jobs');
     if (!box) return;
     box.innerHTML = '';
-    allJobs.filter(j => isOpenStatus(j.status)).forEach(j => {
+    const openJobs = allJobs.filter(j => isOpenStatus(j.status));
+
+    if (openJobs.length) {
+        const bar = el('div', {
+            style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;font-size:11.5px;'
+        });
+        const allChecked = openJobs.every(j => selectedTplJobs.has(j.id));
+        bar.appendChild(el('button', {
+            className: 'btn',
+            style: 'padding:3px 8px;font-size:11px;',
+            onclick: () => {
+                if (allChecked) selectedTplJobs.clear();
+                else openJobs.forEach(j => selectedTplJobs.add(j.id));
+                renderTplJobs();
+                renderTplPieces();
+            }
+        }, allChecked ? 'Deselect All' : `Select All (${openJobs.length})`));
+
+        bar.appendChild(el('span', {
+            style: 'color:var(--gold);'
+        }, `${selectedTplJobs.size} selected`));
+        box.appendChild(bar);
+    }
+
+    openJobs.forEach(j => {
+        const isChecked = selectedTplJobs.has(j.id);
+        const isFocused = tplJob?.id === j.id;
         const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-        box.appendChild(el('div', {
+
+        const card = el('div', {
             className: 'card',
-            style: `cursor:pointer;border-color:${tplJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
+            style: `cursor:pointer;display:flex;align-items:flex-start;gap:8px;border-color:${isFocused ? 'var(--gold)' : isChecked ? '#7dd3fc' : '#2b303c'}`,
             onclick: async () => {
                 tplJob = j;
+                selectedTplJobs.add(j.id);
                 renderTplJobs();
                 await reloadTplJobPieces(j.id);
             }
-        }, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
+        });
+
+        const cb = el('input', {
+            type: 'checkbox',
+            style: 'margin-top:3px;cursor:pointer;accent-color:var(--gold);'
+        });
+        cb.checked = isChecked;
+        cb.onclick = ev => {
+            ev.stopPropagation();
+            if (cb.checked) selectedTplJobs.add(j.id);
+            else selectedTplJobs.delete(j.id);
+            renderTplJobs();
+            renderTplPieces();
+        };
+
+        const info = el('div', {
+                style: 'flex:1;'
+            },
+            `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`
+        );
+
+        card.appendChild(cb);
+        card.appendChild(info);
+        box.appendChild(card);
     });
 }
 
@@ -508,13 +561,20 @@ function renderTplPieces() {
     const box = $('tpl-pieces');
     if (!box) return;
     box.innerHTML = '';
-    if (!tplJob) return;
 
-    box.appendChild(el('button', {
-        className: 'btn-primary',
-        style: 'width:100%;margin-bottom:8px;padding:8px;',
-        onclick: () => autoNestRemaining()
-    }, '⚡ Auto-Nest All Remaining'));
+    const targetCount = selectedTplJobs.size || (tplJob ? 1 : 0);
+    if (targetCount > 0) {
+        const btnLabel = targetCount > 1 ?
+            `⚡ Auto-Nest Selected (${targetCount} Jobs)` :
+            '⚡ Auto-Nest All Remaining';
+        box.appendChild(el('button', {
+            className: 'btn-primary',
+            style: 'width:100%;margin-bottom:8px;padding:8px;',
+            onclick: () => autoNestRemaining()
+        }, btnLabel));
+    }
+
+    if (!tplJob) return;
 
     (tplPieces.get(tplJob.id) || []).forEach(p => {
         const ok = p.rem > 0 && (!lockedColor || lockedColor.toLowerCase() === String(p.color || '').toLowerCase());
@@ -1698,18 +1758,28 @@ setInterval(() => {
 }, 1000);
 
 async function autoNestRemaining() {
-    if (!tplJob) return showToast('Select an active job on the left first.');
-    const list = tplPieces.get(tplJob.id) || [];
-    const candidates = list
-        .filter(p => p.rem > 0)
-        .map(p => {
+    const jobIds = selectedTplJobs.size ?
+        [...selectedTplJobs] :
+        (tplJob ? [tplJob.id] : []);
+    if (!jobIds.length) return showToast('Select one or more active jobs on the left first.');
+
+    const candidates = [];
+    for (const jid of jobIds) {
+        const jobObj = allJobs.find(j => j.id === jid);
+        if (!jobObj || !isOpenStatus(jobObj.status)) continue;
+        if (!tplPieces.has(jid)) {
+            await reloadTplJobPieces(jid);
+        }
+        const list = tplPieces.get(jid) || [];
+        for (const p of list) {
+            if (p.rem <= 0) continue;
             const v0 = p.variants?.at(0) || {
                 w: p.sup_w,
                 h: p.sup_h
             };
-            return {
-                jobId: tplJob.id,
-                jobNum: tplJob.job_number,
+            candidates.push({
+                jobId: jobObj.id,
+                jobNum: jobObj.job_number,
                 pieceId: p.id,
                 color: p.color,
                 w: v0.w,
@@ -1717,9 +1787,11 @@ async function autoNestRemaining() {
                 rem: p.rem,
                 grain: !!p.wood_grain,
                 vgrain: !!p.vertical_grain
-            };
-        });
-    if (!candidates.length) return showToast('No remaining pieces to auto-nest for this job.');
+            });
+        }
+    }
+
+    if (!candidates.length) return showToast('No remaining pieces to auto-nest across the selected job(s).');
 
     const res = await apiFetch('/api/nest/auto', {
         method: 'POST',
@@ -1733,9 +1805,11 @@ async function autoNestRemaining() {
     const data = await res.json();
     tables = data.tables || [];
     lockedColor = data.lockedColor || null;
-    await reloadTplJobPieces(tplJob.id);
+    for (const jid of jobIds) {
+        await reloadTplJobPieces(jid);
+    }
     renderTplBeds();
-    showToast(`Auto-nested ${data.placed_count} piece(s) across ${tables.length} press bed(s).`);
+    showToast(`Auto-nested ${data.placed_count} piece(s) from ${jobIds.length} job(s) across ${tables.length} press bed(s).`);
 }
 
 async function openAdminConsole() {
