@@ -52,59 +52,96 @@ pub fn sup_span(r: f64) -> f64 {
 
 pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
   let target = round_half(total);
-  let mut out = Vec::new();
-  fn bt(
-    rem: f64,
-    min_p: f64,
-    max_p: f64,
-    path: &mut Vec<f64>,
-    out: &mut Vec<Vec<f64>>,
-  ) {
-    if out.len() >= 12 {
-      return;
+  let lo = round_half(min_p).min(target);
+  let hi = round_half(max_p);
+  let mut out: Vec<Vec<f64>> = Vec::new();
+
+  // 1. Single piece if it fits within stock max
+  if target >= lo - 1e-4 && target <= hi + 1e-4 {
+    out.push(vec![target]);
+  }
+
+  // 2. Two-piece splits starting from exact midpoint outward (e.g. 20+20, 20.5+19.5, 21+19)
+  let half = round_half(target / 2.0);
+  let mut a = half;
+  while a <= hi + 1e-4 {
+    let b = round_half(target - a);
+    if b >= lo - 1e-4 && b <= hi + 1e-4 {
+      let pair = vec![a, b];
+      if !out.contains(&pair) {
+        out.push(pair);
+      }
     }
-    if rem.abs() < 1e-4 {
-      out.push(path.clone());
-      return;
-    }
-    let mut x = round_half(min_p);
-    while x <= max_p.min(rem) + 1e-4 {
-      path.push(x);
-      bt(round_half(rem - x), min_p, max_p, path, out);
-      path.pop();
-      x += 0.5;
+    a = round_half(a + 0.5);
+  }
+
+  // 3. Three-piece splits when target exceeds 2 * max_p (e.g. > 61" Female or > 47" Male)
+  if out.is_empty() {
+    let third = round_half(target / 3.0);
+    let mut p1 = third;
+    while p1 <= hi + 1e-4 && out.len() < 16 {
+      let rem = round_half(target - p1);
+      let mut p2 = round_half(rem / 2.0);
+      while p2 <= hi + 1e-4 && out.len() < 16 {
+        let p3 = round_half(rem - p2);
+        if p3 >= lo - 1e-4 && p3 <= hi + 1e-4 {
+          let trip = vec![p1, p2, p3];
+          if !out.contains(&trip) {
+            out.push(trip);
+          }
+        }
+        p2 = round_half(p2 + 0.5);
+      }
+      p1 = round_half(p1 + 0.5);
     }
   }
-  let mut path = Vec::new();
-  bt(target, min_p, max_p, &mut path, &mut out);
+
+  // 4. Fallback for oversized custom panels so variants is never empty
   if out.is_empty() {
     out.push(vec![target]);
   }
+  out.truncate(16);
   out
 }
 
 pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
-  let dirs = if target_h >= target_w {
+  let mut list = Vec::new();
+  let orientations = if target_h >= target_w {
     [true, false]
   } else {
     [false, true]
   };
-  let mut list = Vec::new();
-  for f_along_h in dirs {
+
+  for f_along_h in orientations {
     let f_tot = if f_along_h { target_h } else { target_w };
     let m_tot = if f_along_h { target_w } else { target_h };
-    let min_male = if m_tot >= 11.5 { 11.5 } else { 6.0 };
-    for f_arr in exact_splits(f_tot, 6.0, 30.5) {
-      for m_arr in exact_splits(m_tot, min_male, 23.5) {
-        if list.len() >= 20 {
+    let min_f = f_tot.min(6.0);
+    let min_m = m_tot.min(6.0);
+
+    let f_splits: Vec<_> = exact_splits(f_tot, min_f, 30.5)
+      .into_iter()
+      .filter(|arr| arr.iter().all(|&v| v >= min_f - 1e-4 && v <= 30.5 + 1e-4))
+      .collect();
+    let m_splits: Vec<_> = exact_splits(m_tot, min_m, 23.5)
+      .into_iter()
+      .filter(|arr| arr.iter().all(|&v| v >= min_m - 1e-4 && v <= 23.5 + 1e-4))
+      .collect();
+
+    if f_splits.is_empty() || m_splits.is_empty() {
+      continue;
+    }
+
+    for f_arr in &f_splits {
+      for m_arr in &m_splits {
+        if list.len() >= 32 {
           break;
         }
         let mut boxes = Vec::new();
         if f_along_h {
           let mut cy = 0.0;
-          for &fl in &f_arr {
+          for &fl in f_arr {
             let mut cx = 0.0;
-            for &mn in &m_arr {
+            for &mn in m_arr {
               boxes.push(SupportBox {
                 x: cx,
                 y: cy,
@@ -117,9 +154,9 @@ pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
           }
         } else {
           let mut cy = 0.0;
-          for &mn in &m_arr {
+          for &mn in m_arr {
             let mut cx = 0.0;
-            for &fl in &f_arr {
+            for &fl in f_arr {
               boxes.push(SupportBox {
                 x: cx,
                 y: cy,
@@ -148,6 +185,22 @@ pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
       }
     }
   }
+
+  // Fallback if neither orientation fits standard limits
+  if list.is_empty() {
+    list.push(SupportVariant {
+      f_along_h: target_h >= target_w,
+      boxes: vec![SupportBox {
+        x: 0.0,
+        y: 0.0,
+        female_len: target_h.max(target_w),
+        male_nom: target_w.min(target_h),
+      }],
+      w: target_w,
+      h: target_h,
+    });
+  }
+
   list
 }
 
