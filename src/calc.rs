@@ -56,12 +56,10 @@ pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
   let hi = round_half(max_p);
   let mut out: Vec<Vec<f64>> = Vec::new();
 
-  // 1. Single piece if it fits within stock max
   if target >= lo - 1e-4 && target <= hi + 1e-4 {
     out.push(vec![target]);
   }
-
-  // 2. Two-piece splits starting from exact midpoint outward (e.g. 20+20, 20.5+19.5, 21+19)
+  
   let half = round_half(target / 2.0);
   let mut a = half;
   while a <= hi + 1e-4 {
@@ -74,8 +72,7 @@ pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
     }
     a = round_half(a + 0.5);
   }
-
-  // 3. Three-piece splits when target exceeds 2 * max_p (e.g. > 61" Female or > 47" Male)
+  
   if out.is_empty() {
     let third = round_half(target / 3.0);
     let mut p1 = third;
@@ -96,7 +93,6 @@ pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
     }
   }
 
-  // 4. Fallback for oversized custom panels so variants is never empty
   if out.is_empty() {
     out.push(vec![target]);
   }
@@ -186,7 +182,6 @@ pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
     }
   }
 
-  // Fallback if neither orientation fits standard limits
   if list.is_empty() {
     list.push(SupportVariant {
       f_along_h: target_h >= target_w,
@@ -203,6 +198,7 @@ pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
 
   list
 }
+
 
 pub fn enrich_piece(p: &PieceRecord) -> PieceComputed {
   let vert_hamper = p.wood_grain && p.is_hamper && p.vertical_grain;
@@ -824,43 +820,69 @@ pub fn auto_nest_tables(
       items.push(c.clone());
     }
   }
-
+  
   items.sort_by(|a, b| {
     let area_a = a.w * a.h;
     let area_b = b.w * b.h;
+    let max_a = a.w.max(a.h);
+    let max_b = b.w.max(b.h);
     area_b
       .partial_cmp(&area_a)
       .unwrap_or(std::cmp::Ordering::Equal)
+      .then_with(|| max_b.partial_cmp(&max_a).unwrap_or(std::cmp::Ordering::Equal))
+  });
+
+  fn is_like_piece(a: &AutoNestCandidate, b: &AutoNestCandidate) -> bool {
+    const TOL: f64 = 0.501;
+    let direct = (a.w - b.w).abs() <= TOL && (a.h - b.h).abs() <= TOL;
+    if direct {
+      return true;
+    }
+    let can_rot_a = !a.grain || a.vgrain;
+    let can_rot_b = !b.grain || b.vgrain;
+    (can_rot_a || can_rot_b)
+      && (a.w - b.h).abs() <= TOL
+      && (a.h - b.w).abs() <= TOL
+  }
+
+  let mut clusters: Vec<Vec<AutoNestCandidate>> = Vec::new();
+  for it in items {
+    if let Some(grp) = clusters.iter_mut().find(|g| is_like_piece(&g[0], &it)) {
+      grp.push(it);
+    } else {
+      clusters.push(vec![it]);
+    }
+  }
+
+  clusters.sort_by(|g1, g2| {
+    let a1 = g1[0].w * g1[0].h;
+    let a2 = g2[0].w * g2[0].h;
+    a2.partial_cmp(&a1).unwrap_or(std::cmp::Ordering::Equal)
   });
 
   let mut placed_count = 0usize;
-  for (idx, it) in items.into_iter().enumerate() {
-    let can_rotate = !it.grain || it.vgrain;
-    let mut placed_ok = false;
+  let mut seq = 0usize;
 
-    for bed in &mut existing_tables {
-      if let Some((x, y)) = find_bed_spot(&bed.placed, it.w, it.h) {
-        bed.placed.push(NestedPartDto {
-          id: format!("auto_{}_{}", now_ms, idx),
-          job_id: it.job_id,
-          job_num: it.job_num.clone(),
-          piece_id: it.piece_id,
-          color: it.color.clone(),
-          grain: it.grain,
-          vgrain: it.vgrain,
-          x,
-          y,
-          w: it.w,
-          h: it.h,
-        });
-        placed_ok = true;
-        placed_count += 1;
-        break;
+  for grp in clusters {
+    let mut grp_beds: Vec<usize> = Vec::new();
+
+    for it in grp {
+      seq += 1;
+      let can_rotate = !it.grain || it.vgrain;
+      let mut placed_ok = false;
+
+      let mut bed_order: Vec<usize> = grp_beds.clone();
+      for bi in 0..existing_tables.len() {
+        if !bed_order.contains(&bi) {
+          bed_order.push(bi);
+        }
       }
-      if can_rotate {
-        if let Some((x, y)) = find_bed_spot(&bed.placed, it.h, it.w) {
+
+      for bi in bed_order {
+        let bed = &mut existing_tables[bi];
+        if let Some((x, y)) = find_bed_spot(&bed.placed, it.w, it.h) {
           bed.placed.push(NestedPartDto {
-            id: format!("auto_{}_{}", now_ms, idx),
+            id: format!("auto_{}_{}", now_ms, seq),
             job_id: it.job_id,
             job_num: it.job_num.clone(),
             piece_id: it.piece_id,
@@ -869,37 +891,83 @@ pub fn auto_nest_tables(
             vgrain: it.vgrain,
             x,
             y,
-            w: it.h,
-            h: it.w,
+            w: it.w,
+            h: it.h,
           });
+          if !grp_beds.contains(&bi) {
+            grp_beds.push(bi);
+          }
           placed_ok = true;
           placed_count += 1;
           break;
         }
+        if can_rotate {
+          if let Some((x, y)) = find_bed_spot(&bed.placed, it.h, it.w) {
+            bed.placed.push(NestedPartDto {
+              id: format!("auto_{}_{}", now_ms, seq),
+              job_id: it.job_id,
+              job_num: it.job_num.clone(),
+              piece_id: it.piece_id,
+              color: it.color.clone(),
+              grain: it.grain,
+              vgrain: it.vgrain,
+              x,
+              y,
+              w: it.h,
+              h: it.w,
+            });
+            if !grp_beds.contains(&bi) {
+              grp_beds.push(bi);
+            }
+            placed_ok = true;
+            placed_count += 1;
+            break;
+          }
+        }
       }
-    }
 
-    if !placed_ok {
-      let mut new_bed = NestedBedDto {
-        num: existing_tables.len() + 1,
-        placed: Vec::new(),
-      };
-      if let Some((x, y)) = find_bed_spot(&new_bed.placed, it.w, it.h) {
-        new_bed.placed.push(NestedPartDto {
-          id: format!("auto_{}_{}", now_ms, idx),
-          job_id: it.job_id,
-          job_num: it.job_num.clone(),
-          piece_id: it.piece_id,
-          color: it.color.clone(),
-          grain: it.grain,
-          vgrain: it.vgrain,
-          x,
-          y,
-          w: it.w,
-          h: it.h,
-        });
-        existing_tables.push(new_bed);
-        placed_count += 1;
+      if !placed_ok {
+        let mut new_bed = NestedBedDto {
+          num: existing_tables.len() + 1,
+          placed: Vec::new(),
+        };
+        if let Some((x, y)) = find_bed_spot(&new_bed.placed, it.w, it.h) {
+          new_bed.placed.push(NestedPartDto {
+            id: format!("auto_{}_{}", now_ms, seq),
+            job_id: it.job_id,
+            job_num: it.job_num.clone(),
+            piece_id: it.piece_id,
+            color: it.color.clone(),
+            grain: it.grain,
+            vgrain: it.vgrain,
+            x,
+            y,
+            w: it.w,
+            h: it.h,
+          });
+          existing_tables.push(new_bed);
+          grp_beds.push(existing_tables.len() - 1);
+          placed_count += 1;
+        } else if can_rotate {
+          if let Some((x, y)) = find_bed_spot(&new_bed.placed, it.h, it.w) {
+            new_bed.placed.push(NestedPartDto {
+              id: format!("auto_{}_{}", now_ms, seq),
+              job_id: it.job_id,
+              job_num: it.job_num.clone(),
+              piece_id: it.piece_id,
+              color: it.color.clone(),
+              grain: it.grain,
+              vgrain: it.vgrain,
+              x,
+              y,
+              w: it.h,
+              h: it.w,
+            });
+            existing_tables.push(new_bed);
+            grp_beds.push(existing_tables.len() - 1);
+            placed_count += 1;
+          }
+        }
       }
     }
   }
