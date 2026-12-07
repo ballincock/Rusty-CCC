@@ -1868,8 +1868,8 @@ async fn run_axum_server() {
     .route("/api/reorder-alerts/ack", post(api_reorder_alerts_ack))
     .layer(axum::middleware::from_fn(security_headers_mw))
     .with_state(state);
-  if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:8080").await {
-    println!("Thermo.TS Rust Server running at http://127.0.0.1:8080");
+  if let Ok(listener) = tokio::net::TcpListener::bind("0.0.0.0:3000").await {
+    println!("Thermo.TS Rust Server running at http://0.0.0.0:3000");
     let _ = axum::serve(
       listener,
       app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -1894,7 +1894,8 @@ fn main() {
   let mut web_ctx =
     WebContext::new(Some(std::env::temp_dir().join("thermo_ts_webview2")));
   let _webview = WebViewBuilder::with_web_context(&mut web_ctx)
-    .with_url("http://127.0.0.1:8080")
+    .with_url("http://localhost:3000")
+    .with_devtools(true)
     .build(&window)
     .unwrap();
 
@@ -1948,7 +1949,7 @@ mod tests {
       },
     ];
     let mut sqft = BTreeMap::new();
-    sqft.insert("Frost White".into(), 64.0); 
+    sqft.insert("Frost White".into(), 64.0);
 
     let res = calc::deduct_run_materials(&mut inv, &sqft, 1, "2026-12-01");
     assert_eq!(res.mdf_sheets_used, 2.0);
