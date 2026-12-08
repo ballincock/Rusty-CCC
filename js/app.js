@@ -534,7 +534,9 @@ async function checkMlPieceRisk(r) {
     badge.textContent = `Risk: ${d.risk_pct}% (${d.risk_level})`;
     badge.title = Array.isArray(d.reasons) ? `${d.source}: ${d.reasons.join(' | ')}` : (d.source || '');
 
-    updateJobScheduleBanner(Array.isArray(d.warnings) ? d.warnings : []);
+    const tips = Array.isArray(d.tips) ? d.tips.map(t => `⚡ ${t}`) : [];
+    const leadNote = d.est_lead_days ? [`Est. Shop Lead Time for this batch: ~${d.est_lead_days} day(s) from Received to completion.`] : [];
+    updateJobScheduleBanner([...(Array.isArray(d.warnings) ? d.warnings : []), ...tips, ...leadNote]);
 }
 
 function addModalRow(p = {}) {
@@ -1914,6 +1916,22 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
 			</div>`;
         }).join('');
 
+        const mi = fc.model_insights || {};
+        const conflictsHtml = Array.isArray(fc.conflicts) && fc.conflicts.length ?
+            `<div style="margin-top:8px;padding:8px 10px;background:rgba(220,38,38,0.12);border:1px solid #dc2626;border-radius:6px;font-size:12.5px;color:#ff8fa3;">
+				<strong>🚨 Schedule &amp; Capacity Conflicts:</strong><br>${fc.conflicts.map(c => `• ${escHtml(c)}`).join('<br>')}
+			</div>` : '';
+        const batchHtml = Array.isArray(fc.batch_opportunities) && fc.batch_opportunities.length ?
+            `<div style="margin-top:8px;padding:8px 10px;background:rgba(16,185,129,0.12);border:1px solid #10b981;border-radius:6px;font-size:12.5px;color:#6ee7b7;">
+				<strong>⚡ Speed-Up &amp; Same-Color Batching Opportunities:</strong><br>${fc.batch_opportunities.map(b => `• ${escHtml(b)}`).join('<br>')}
+			</div>` : '';
+        const driversHtml = Array.isArray(mi.top_drivers) && mi.top_drivers.length ?
+            `<div style="margin-top:10px;padding-top:8px;border-top:1px solid #232734;font-size:12px;color:#9ca3af;">
+				<strong style="color:var(--gold);">Top Learned Risk Drivers (${mi.n_samples || 0} pcs${mi.cv_auc ? ` • ROC-AUC ${mi.cv_auc}%` : ''}):</strong>
+				${mi.top_drivers.map(([k, v]) => `<span style="display:inline-block;background:#14171f;border:1px solid #2c3140;border-radius:4px;padding:1px 6px;margin:2px 4px 0 0;color:#e5e7eb;">${escHtml(k)} (${v}%)</span>`).join('')}
+			</div>` :
+            '';
+
         mlForecastHtml = `
       <div class="card" style="padding:14px 16px;border-color:#7dd3fc;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
@@ -1924,6 +1942,7 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
           Open Queue: <strong>${fc.open_jobs_sqft} sq ft</strong> • Est. Press Tables Needed: <strong style="color:var(--gold);">${fc.est_tables_for_open_jobs}</strong>
         </div>
         ${rows || '<div style="color:#888;font-size:12.5px;">No inventory items found.</div>'}
+        ${driversHtml}
       </div>`;
     }
 
@@ -1976,7 +1995,7 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
 
       ${mlForecastHtml}
     </div>`;
-}
+};
 
 const bedTimers = new Map();
 
@@ -2028,7 +2047,8 @@ setInterval(() => {
 }, 1000);
 
 async function autoNestRemaining() {
-    const jobIds = selectedTplJobs.size ? [...selectedTplJobs] :
+    const jobIds = selectedTplJobs.size ?
+        [...selectedTplJobs] :
         (tplJob ? [tplJob.id] : []);
     if (!jobIds.length) return showToast('Select one or more active jobs on the left first.');
 
