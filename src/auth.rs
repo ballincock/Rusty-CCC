@@ -319,9 +319,15 @@ pub fn login_user(
     .or_else(|| form.get("recoveryCode"))
     .map(|s| s.as_str())
     .unwrap_or("");
+  let cid = form.get("captchaId").map(|s| s.as_str()).unwrap_or("");
+  let cans = form.get("captchaAns").map(|s| s.as_str()).unwrap_or("");
   {
-    let auth = auth_mtx.lock().unwrap();
+    let mut auth = auth_mtx.lock().unwrap();
     check_rate_limit(&auth, ip)?;
+    if let Err(e) = consume_captcha(&mut auth, cid, cans) {
+      record_failure(&mut auth, ip);
+      return Err(e.into());
+    }
   }
 
   let store = store_mtx.lock().unwrap();
