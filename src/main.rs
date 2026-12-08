@@ -1779,6 +1779,110 @@ async fn api_reorder_alerts_ack(
   Ok(Json(json!({ "ok": true })))
 }
 
+async fn api_ml_predict(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Json(payload): Json<serde_json::Value>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (
+      StatusCode::UNAUTHORIZED,
+      Json(json!({ "error": "Unauthorized" })),
+    )
+      .into_response();
+  }
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(3))
+    .build()
+    .unwrap();
+  match client
+    .post("http://127.0.0.1:5001/predict")
+    .json(&payload)
+    .send()
+    .await
+  {
+    Ok(r) => match r.json::<serde_json::Value>().await {
+      Ok(data) => Json(data).into_response(),
+      Err(_) => (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({ "error": "Bad ML response" })),
+      )
+        .into_response(),
+    },
+    Err(_) => (
+      StatusCode::SERVICE_UNAVAILABLE,
+      Json(json!({ "error": "ML offline" })),
+    )
+      .into_response(),
+  }
+}
+
+async fn api_ml_retrain(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (
+      StatusCode::UNAUTHORIZED,
+      Json(json!({ "error": "Unauthorized" })),
+    )
+      .into_response();
+  }
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(15))
+    .build()
+    .unwrap();
+  let url = format!("http://{}:{}/retrain", "127.0.0.1", 5001);
+  match client.post(&url).send().await {
+    Ok(r) => match r.json::<serde_json::Value>().await {
+      Ok(data) => Json(data).into_response(),
+      Err(_) => (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({ "error": "Bad ML response" })),
+      )
+        .into_response(),
+    },
+    Err(_) => (
+      StatusCode::SERVICE_UNAVAILABLE,
+      Json(json!({ "error": "ML sidecar offline" })),
+    )
+      .into_response(),
+  }
+}
+
+async fn api_ml_forecast(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (
+      StatusCode::UNAUTHORIZED,
+      Json(json!({ "error": "Unauthorized" })),
+    )
+      .into_response();
+  }
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(3))
+    .build()
+    .unwrap();
+  let url = format!("http://{}:{}/forecast", "127.0.0.1", 5001);
+  match client.get(&url).send().await {
+    Ok(r) => match r.json::<serde_json::Value>().await {
+      Ok(data) => Json(data).into_response(),
+      Err(_) => (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({ "error": "Bad ML response" })),
+      )
+        .into_response(),
+    },
+    Err(_) => (
+      StatusCode::SERVICE_UNAVAILABLE,
+      Json(json!({ "error": "ML offline" })),
+    )
+      .into_response(),
+  }
+}
+
 async fn run_axum_server() {
   let (tx, _) = broadcast::channel::<String>(128);
   let state = Arc::new(AppState {
@@ -1866,6 +1970,9 @@ async fn run_axum_server() {
     .route("/api/admin/users/role", post(api_user_set_role))
     .route("/api/reorder-alerts", get(api_reorder_alerts_list))
     .route("/api/reorder-alerts/ack", post(api_reorder_alerts_ack))
+    .route("/api/ml/predict", post(api_ml_predict))
+    .route("/api/ml/retrain", post(api_ml_retrain))
+    .route("/api/ml/forecast", get(api_ml_forecast))
     .layer(axum::middleware::from_fn(security_headers_mw))
     .with_state(state);
   if let Ok(listener) = tokio::net::TcpListener::bind("0.0.0.0:3000").await {
@@ -1878,16 +1985,48 @@ async fn run_axum_server() {
   }
 }
 
+fn spawn_ml_sidecar() -> Option<std::process::Child> {
+  if std::net::TcpStream::connect("127.0.0.1:5001").is_ok() {
+    return None;
+  }
+  let home = std::env::var("HOME").unwrap_or_else(|_| "/home/zach".into());
+  let uvicorn = format!("{}/projects/thermo_ml_env/bin/uvicorn", home);
+  let app_dir = format!("{}/projects/thermo_rs/ml", home);
+  let log_path = format!("{}/ml.log", app_dir);
+  let log_file = std::fs::File::create(&log_path).ok()?;
+
+  std::process::Command::new(&uvicorn)
+    .args([
+      "ml_service:app",
+      "--app-dir",
+      &app_dir,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "5001",
+    ])
+    .stdout(log_file.try_clone().ok()?)
+    .stderr(log_file)
+    .spawn()
+    .ok()
+}
+
 fn main() {
   #[cfg(target_os = "linux")]
   {
     if std::env::var("GDK_BACKEND").is_err() {
-      unsafe { std::env::set_var("GDK_BACKEND", "x11"); }
+      unsafe {
+        std::env::set_var("GDK_BACKEND", "x11");
+      }
     }
     if std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").is_err() {
-      unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1"); }
+      unsafe {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+      }
     }
   }
+
+  let mut ml_proc = spawn_ml_sidecar();
 
   std::thread::spawn(|| {
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1937,6 +2076,10 @@ fn main() {
       ..
     } = event
     {
+      if let Some(ref mut child) = ml_proc {
+        let _ = child.kill();
+        let _ = child.wait();
+      }
       *control_flow = ControlFlow::Exit;
     }
   });
