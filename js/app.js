@@ -244,7 +244,7 @@ async function loadJobDetail(id) {
       </div>
     </div>
 
-    <p style="font-size:13px;color:#ccc;">Install: ${escHtml(selectedJob.installation_date || 'N/A')} | Thermo Ready: ${escHtml(selectedJob.thermofoil_ready_date || 'N/A')}</p>
+    <p style="font-size:13px;color:#ccc;">Install: ${escHtml(selectedJob.installation_date || 'N/A')} | Received Date: ${escHtml(selectedJob.thermofoil_ready_date || 'N/A')}</p>
     ${costBannerHtml}
     <h4>Uncompleted Pieces</h4>${rem || '<span style="color:#888">None</span>'}
     <h4>Completed Pieces</h4>${done || '<span style="color:#888">None</span>'}
@@ -294,6 +294,144 @@ async function saveNote(id) {
     loadJobDetail(id);
 }
 
+async function checkMlPieceRisk(r) {
+    const w = parseFloat(r.querySelector('.rw')?.value) || 0;
+    const h = parseFloat(r.querySelector('.rh')?.value) || 0;
+    const qty = parseInt(r.querySelector('.rq')?.value, 10) || 1;
+    const color = r.querySelector('.rc')?.value || 'White';
+    const hamper = !!r.querySelector('.r-hamp')?.checked;
+    const drawer = !!r.querySelector('.r-draw')?.checked;
+    const slab = !!r.querySelector('.r-slab')?.checked;
+    const grain = !!r.querySelector('.r-grain')?.checked;
+    const ptype = hamper ? 'Hamper' : drawer ? 'Drawer' : 'Door';
+
+    const readyDate = $('m-ready')?.value || '';
+    const instDate = $('m-inst')?.value || '';
+
+    let jobTotalPcs = 0;
+    let jobTotalSqft = 0;
+    document.querySelectorAll('#m-rows .m-row').forEach(row => {
+        const rw = parseFloat(row.querySelector('.rw')?.value) || 0;
+        const rh = parseFloat(row.querySelector('.rh')?.value) || 0;
+        const rq = parseInt(row.querySelector('.rq')?.value, 10) || 1;
+        jobTotalPcs += rq;
+        jobTotalSqft += ((rw * rh) / 144.0) * rq;
+    });
+
+    let badge = r.querySelector('.ml-risk-badge');
+    if (!badge) {
+        badge = el('span', {
+            className: 'ml-risk-badge',
+            style: 'font-size:11px;font-weight:700;padding:2px 7px;border-radius:4px;margin-left:4px;'
+        });
+        r.appendChild(badge);
+    }
+    if (w <= 0 || h <= 0) {
+        badge.textContent = '';
+        return;
+    }
+
+    const res = await apiFetch('/api/ml/predict', {
+        method: 'POST',
+        body: {
+            width: w,
+            height: h,
+            quantity: qty,
+            color,
+            part_type: ptype,
+            wood_grain: grain,
+            is_slab: slab,
+            is_hamper: hamper,
+            thermofoil_ready_date: readyDate,
+            installation_date: instDate,
+            job_total_pcs: jobTotalPcs,
+            job_total_sqft: jobTotalSqft
+        }
+    });
+    if (!res.ok) return;
+
+    const d = await res.json();
+    if (d.risk_pct === undefined || !d.risk_level) return;
+
+    const col = d.risk_level === 'HIGH' ? '#ff8fa3' : d.risk_level === 'MEDIUM' ? '#fcd34d' : '#4ade80';
+    badge.style.color = col;
+    badge.style.border = `1px solid ${col}`;
+    badge.textContent = `Risk: ${d.risk_pct}% (${d.risk_level})`;
+
+    const rowsBox = $('m-rows');
+    if (rowsBox && rowsBox.parentElement) {
+        let warnBox = $('ml-schedule-warn');
+        if (!warnBox) {
+            warnBox = el('div', {
+                id: 'ml-schedule-warn',
+                style: 'margin:8px 0;padding:8px 12px;border-radius:6px;font-size:12.5px;display:none;'
+            });
+            rowsBox.parentElement.insertBefore(warnBox, rowsBox);
+        }
+        if (Array.isArray(d.warnings) && d.warnings.length > 0) {
+            warnBox.style.display = 'block';
+            warnBox.style.background = 'rgba(245, 158, 11, 0.14)';
+            warnBox.style.border = '1px solid #f59e0b';
+            warnBox.style.color = '#fcd34d';
+            warnBox.innerHTML = d.warnings.map(msg => `⚠️ <strong>Schedule / Batch Warning:</strong> ${escHtml(msg)}`).join('<br>');
+        } else {
+            warnBox.style.display = 'none';
+        }
+    }
+}
+
+async function triggerMlRetrain() {
+    showToast('Training ML model on latest shop history...');
+    const res = await apiFetch('/api/ml/retrain', {
+        method: 'POST'
+    });
+    if (!res.ok) return showToast('ML service offline (port 5001).');
+    const d = await res.json();
+    if (d.ok) showToast(d.output || 'ML model retrained and hot-reloaded!');
+    else showToast(d.error || 'Retrain failed.');
+}
+
+function updateJobScheduleBanner(extraMlWarnings = []) {
+    const rowsBox = $('modal-rows');
+    if (!rowsBox || !rowsBox.parentElement) return;
+
+    let warnBox = $('ml-schedule-warn');
+    if (!warnBox) {
+        warnBox = el('div', {
+            id: 'ml-schedule-warn',
+            style: 'margin:8px 0;padding:8px 12px;border-radius:6px;font-size:12.5px;display:none;'
+        });
+        rowsBox.parentElement.insertBefore(warnBox, rowsBox);
+    }
+
+    const warnings = [...extraMlWarnings];
+    const readyVal = ($('m-therm')?.value || '').trim();
+    const instVal = ($('m-inst')?.value || '').trim();
+
+    if (readyVal && instVal) {
+        const d1 = new Date(readyVal.includes('-') && readyVal.length === 10 ? readyVal + 'T00:00:00' : readyVal);
+        const d2 = new Date(instVal.includes('-') && instVal.length === 10 ? instVal + 'T00:00:00' : instVal);
+        if (!isNaN(d1) && !isNaN(d2)) {
+            const diffDays = Math.round((d2 - d1) / 86400000);
+            if (diffDays < 0 && !warnings.some(w => w.includes('BEFORE'))) {
+                warnings.unshift(`Install date is ${Math.abs(diffDays)} day(s) BEFORE Received Date date!`);
+            } else if (diffDays >= 0 && diffDays < 7 && !warnings.some(w => w.includes('Tight turnaround'))) {
+                warnings.unshift(`Tight turnaround (${diffDays} day(s) from Received Date to Install): pushing jobs out under 7 days increases Go Back, Re-Cut & Service Call risk.`);
+            }
+        }
+    }
+
+    if (warnings.length > 0) {
+        warnBox.style.display = 'block';
+        warnBox.style.background = 'rgba(245, 158, 11, 0.14)';
+        warnBox.style.border = '1px solid #f59e0b';
+        warnBox.style.color = '#fcd34d';
+        warnBox.innerHTML = warnings.map(msg => `⚠️ <strong>Schedule / Batch Warning:</strong> ${escHtml(msg)}`).join('<br>');
+    } else {
+        warnBox.style.display = 'none';
+    }
+}
+
 async function openJobModal(job) {
     editJobId = job ? job.id : null;
     $('modal-title').textContent = job ? 'Edit Job #' + job.job_number : 'Create New Job';
@@ -304,15 +442,99 @@ async function openJobModal(job) {
     if ($('m-quote')) $('m-quote').value = job?.quote_price || '';
     $('m-paint').checked = !!job?.paintable_mdf;
 
+    ['m-inst', 'm-therm'].forEach(id => {
+        const inp = $(id);
+        if (inp) {
+            const refresh = () => {
+                updateJobScheduleBanner();
+                document.querySelectorAll('#modal-rows .m-row').forEach(checkMlPieceRisk);
+            };
+            inp.oninput = refresh;
+            inp.onchange = refresh;
+        }
+    });
+
     const invRes = await apiFetch('/api/inventory', {
         cache: 'no-store'
     });
     if (invRes.ok) allInventory = await invRes.json();
 
+    const oldWarn = $('ml-schedule-warn');
+    if (oldWarn) oldWarn.style.display = 'none';
+
     $('modal-rows').innerHTML = '';
     if (job?.pieces?.length) job.pieces.forEach(p => addModalRow(p));
     else addModalRow();
     $('job-modal').classList.remove('hidden');
+}
+
+async function checkMlPieceRisk(r) {
+    const w = parseFloat(r.querySelector('.rw')?.value) || 0;
+    const h = parseFloat(r.querySelector('.rh')?.value) || 0;
+    const qty = parseInt(r.querySelector('.rq')?.value, 10) || 1;
+    const color = r.querySelector('.rc')?.value || 'White';
+    const hamper = !!r.querySelector('.r-hamp')?.checked;
+    const drawer = !!r.querySelector('.r-draw')?.checked;
+    const slab = !!r.querySelector('.r-slab')?.checked;
+    const grain = !!r.querySelector('.r-grain')?.checked;
+    const ptype = hamper ? 'Hamper' : drawer ? 'Drawer' : 'Door';
+
+    const readyDate = $('m-therm')?.value || '';
+    const instDate = $('m-inst')?.value || '';
+
+    let jobTotalPcs = 0;
+    let jobTotalSqft = 0;
+    document.querySelectorAll('#modal-rows .m-row').forEach(row => {
+        const rw = parseFloat(row.querySelector('.rw')?.value) || 0;
+        const rh = parseFloat(row.querySelector('.rh')?.value) || 0;
+        const rq = parseInt(row.querySelector('.rq')?.value, 10) || 1;
+        jobTotalPcs += rq;
+        jobTotalSqft += ((rw * rh) / 144.0) * rq;
+    });
+
+    let badge = r.querySelector('.ml-risk-badge');
+    if (!badge) {
+        badge = el('span', {
+            className: 'ml-risk-badge',
+            style: 'font-size:11px;font-weight:700;padding:2px 7px;border-radius:4px;margin-left:4px;'
+        });
+        r.appendChild(badge);
+    }
+    if (w <= 0 || h <= 0) {
+        badge.textContent = '';
+        badge.title = '';
+        return;
+    }
+
+    const res = await apiFetch('/api/ml/predict', {
+        method: 'POST',
+        body: {
+            width: w,
+            height: h,
+            quantity: qty,
+            color,
+            part_type: ptype,
+            wood_grain: grain,
+            is_slab: slab,
+            is_hamper: hamper,
+            thermofoil_ready_date: readyDate,
+            installation_date: instDate,
+            job_total_pcs: jobTotalPcs,
+            job_total_sqft: jobTotalSqft
+        }
+    });
+    if (!res.ok) return;
+
+    const d = await res.json();
+    if (d.risk_pct === undefined || !d.risk_level) return;
+
+    const col = d.risk_level === 'HIGH' ? '#ff8fa3' : d.risk_level === 'MEDIUM' ? '#fcd34d' : '#4ade80';
+    badge.style.color = col;
+    badge.style.border = `1px solid ${col}`;
+    badge.textContent = `Risk: ${d.risk_pct}% (${d.risk_level})`;
+    badge.title = Array.isArray(d.reasons) ? `${d.source}: ${d.reasons.join(' | ')}` : (d.source || '');
+
+    updateJobScheduleBanner(Array.isArray(d.warnings) ? d.warnings : []);
 }
 
 function addModalRow(p = {}) {
@@ -329,7 +551,7 @@ function addModalRow(p = {}) {
         .map(it => {
             const sel = curCol.toLowerCase() === String(it.name || '').toLowerCase() ? 'selected' : '';
             const costStr = Number(it.unit_cost) > 0 ? ` — $${Number(it.unit_cost).toFixed(2)}/${escHtml(it.unit)}` : '';
-            return `<option value="${escHtml(it.name)}" ${sel}>${escHtml(it.name)} (${it.quantity} ${escHtml(it.unit)}${costStr})</option>`;
+            return `<option style="background:#14161c;color:#f3f4f6;" value="${escHtml(it.name)}" ${sel}>${escHtml(it.name)} (${it.quantity} ${escHtml(it.unit)}${costStr})</option>`;
         })
         .join('');
 
@@ -341,7 +563,7 @@ function addModalRow(p = {}) {
     <input type="number" step="0.001" placeholder="H" class="rh" style="width:68px" value="${escHtml(p.height || '')}">
     <input type="number" placeholder="Qty" class="rq" style="width:52px" value="${Number(p.quantity || 1)}">
     <select class="r-roll-pick" title="Optional: Pick from Shop Inventory Thermofoil Rolls" style="max-width:165px;background:#14161c;color:#7dd3fc;border:1px solid #3a4152;border-radius:5px;padding:5px 6px;font-size:12px;">
-      <option value="">-- Custom / Manual Color --</option>
+      <option style="background:#14161c;color:#f3f4f6;" value="">-- Custom / Manual Color --</option>
       ${rollOpts}
     </select>
     <input type="text" placeholder="Color" class="rc" style="width:105px" value="${escHtml(curCol)}">
@@ -384,6 +606,9 @@ function addModalRow(p = {}) {
     slabEl.onchange = sync;
     grainEl.onchange = sync;
     sync();
+    r.addEventListener('change', () => checkMlPieceRisk(r));
+    checkMlPieceRisk(r);
+
     $('modal-rows').appendChild(r);
 }
 
@@ -969,7 +1194,7 @@ function renderTplBeds() {
                     const rh = isRot ? bw : bh;
                     const fVertical = isRot ? !activeVar.fAlongH : activeVar.fAlongH;
                     const mCut = Math.max(0.5, b.maleNom - 5.5);
-                    
+
                     mfLayer.appendChild(el('div', {
                         style: `position:absolute;left:${rx * SCALE}px;top:${ry * SCALE}px;width:${rw * SCALE}px;height:${rh * SCALE}px;` +
                             `border:1px solid rgba(255,255,255,0.18);box-sizing:border-box;`
@@ -1671,6 +1896,36 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
     const ftrPct = d.first_time_right_pct ?? 100;
     const gbPct = d.go_back_job_pct ?? 0;
     const scPct = d.service_call_job_pct ?? 0;
+    let mlForecastHtml = '';
+    const fcRes = await apiFetch('/api/ml/forecast', {
+        cache: 'no-store'
+    });
+    if (fcRes.ok) {
+        const fc = await fcRes.json();
+        const rows = (fc.items || []).map(it => {
+            const warn = it.shortfall > 0 ?
+                `<span style="color:#ff8fa3;font-weight:700;">SHORTFALL: ${it.shortfall} ${escHtml(it.unit)}</span>` :
+                it.days_left !== null ?
+                `<span style="color:#7dd3fc;font-weight:600;">~${it.days_left} days left</span>` :
+                '<span style="color:#8b92a5;">No recent burn</span>';
+            return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #232734;font-size:13px;">
+				<span><strong>${escHtml(it.name)}</strong> <span style="color:#9ca3af;">(${it.on_hand} ${escHtml(it.unit)} on hand • Open jobs need ${it.open_jobs_need})</span></span>
+				<span>${warn}</span>
+			</div>`;
+        }).join('');
+
+        mlForecastHtml = `
+      <div class="card" style="padding:14px 16px;border-color:#7dd3fc;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:#7dd3fc;text-transform:uppercase;">🧠 ML Inventory Depletion &amp; Open Demand Forecast</span>
+          <span style="font-size:11.5px;color:#8b92a5;">Avg ${fc.avg_sqft_per_table} sq ft/table</span>
+        </div>
+        <div style="font-size:13px;color:#e5e7eb;margin-bottom:8px;padding:6px 10px;background:#14171f;border-radius:6px;">
+          Open Queue: <strong>${fc.open_jobs_sqft} sq ft</strong> • Est. Press Tables Needed: <strong style="color:var(--gold);">${fc.est_tables_for_open_jobs}</strong>
+        </div>
+        ${rows || '<div style="color:#888;font-size:12.5px;">No inventory items found.</div>'}
+      </div>`;
+    }
 
     box.innerHTML = `
     <div style="max-width:840px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
@@ -1718,6 +1973,8 @@ async function loadAnalytics(period = currentAnalyticsPeriod) {
           </div>
         </div>
       </div>
+
+      ${mlForecastHtml}
     </div>`;
 }
 
