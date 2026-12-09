@@ -5,7 +5,6 @@ const SCALE = 8.0,
     GAP = 2.75,
     SNAP = 0.25;
 const snapQ = v => Math.round(v / SNAP) * SNAP;
-
 window.evtSource = null;
 let suppressSse = false,
     currentView = 'hub',
@@ -24,7 +23,6 @@ let hingeJob = null,
     isCustomMM = false;
 let chatOpen = false,
     activeChatPeer = 'ALL';
-
 async function downloadServerCsv(path, filename) {
     const res = await apiFetch(path);
     if (!res.ok) return showToast('Export failed.');
@@ -35,12 +33,10 @@ async function downloadServerCsv(path, filename) {
     });
     a.click();
 }
-
 async function toggleSessions() {
     $('sessions-box').classList.toggle('hidden');
     if (!$('sessions-box').classList.contains('hidden')) await renderSessions();
 }
-
 window.renderSessions = async function() {
     const box = $('sessions-box');
     if (!box) return;
@@ -62,7 +58,6 @@ window.renderSessions = async function() {
       </span>
       ${s.current ? '' : `<button class="btn" style="padding:2px 8px;font-size:11px;border-color:#ff6478;color:#ff8fa3;" onclick="revokeSess('${escHtml(s.id)}', false)">Revoke</button>`}
     </div>`).join('');
-
     box.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid var(--gold);">
       <strong style="color:var(--gold);font-size:13px;">Active Logged-In Sessions (${list.length})</strong>
@@ -70,7 +65,6 @@ window.renderSessions = async function() {
     </div>
     ${rows || '<span style="color:#888;font-size:12px;">No active sessions.</span>'}`;
 };
-
 async function revokeSess(id, allOthers) {
     await apiFetch('/api/auth/revoke', {
         method: 'POST',
@@ -92,7 +86,6 @@ function selectChatPeer(peer) {
     activeChatPeer = peer;
     renderChat(true);
 }
-
 async function renderChat(markRead = false) {
     if (!authToken) return;
     const res = await apiFetch('/api/chat', {
@@ -104,18 +97,15 @@ async function renderChat(markRead = false) {
     } = await res.json();
     const unread = messages.filter(m => !m.readByMe && m.username !== me).length;
     if ($('chat-fab-lbl')) $('chat-fab-lbl').innerHTML = unread > 0 ? `Shop Chat <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#e5c07b;margin-left:4px;"></span> (${unread})` : 'Shop Chat';
-
     const roster = $('chat-roster'),
         feed = $('chat-feed');
     if (!roster || !feed) return;
     const allUnread = messages.some(m => m.recipient === 'ALL' && !m.readByMe && m.username !== me);
-    roster.innerHTML = `<button class="${activeChatPeer === 'ALL' ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('ALL')">Shop Floor ${allUnread ? '<span style="color:#e5c07b;">●</span>' : ''}</button>` +
-        users.filter(u => u.username !== me).map(u => {
-            const dot = `<span style="color:${u.online ? '#4ade80' : '#6b7280'};">●</span>`;
-            const uDot = messages.some(m => m.recipient === me && m.username === u.username && !m.readByMe) ? ' <span style="color:#e5c07b;">●</span>' : '';
-            return `<button class="${activeChatPeer === u.username ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('${escHtml(u.username)}')">${dot} ${escHtml(u.username)}${uDot}</button>`;
-        }).join('');
-
+    roster.innerHTML = `<button class="${activeChatPeer === 'ALL' ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('ALL')">Shop Floor ${allUnread ? '<span style="color:#e5c07b;">●</span>' : ''}</button>` + users.filter(u => u.username !== me).map(u => {
+        const dot = `<span style="color:${u.online ? '#4ade80' : '#6b7280'};">●</span>`;
+        const uDot = messages.some(m => m.recipient === me && m.username === u.username && !m.readByMe) ? ' <span style="color:#e5c07b;">●</span>' : '';
+        return `<button class="${activeChatPeer === u.username ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('${escHtml(u.username)}')">${dot} ${escHtml(u.username)}${uDot}</button>`;
+    }).join('');
     if ($('chat-thread-title')) $('chat-thread-title').textContent = activeChatPeer === 'ALL' ? '💬 Shop Floor (All)' : `💬 Direct: ${activeChatPeer}`;
     const thread = messages.filter(m => activeChatPeer === 'ALL' ? m.recipient === 'ALL' : (m.recipient !== 'ALL' && ((m.username === me && m.recipient === activeChatPeer) || (m.username === activeChatPeer && m.recipient === me))));
     feed.innerHTML = thread.length ? thread.map(m => {
@@ -131,9 +121,7 @@ async function renderChat(markRead = false) {
         });
     }
 }
-
 const isOpenStatus = st => st === 'active' || st === 'rework_required';
-
 async function sendChat() {
     const inp = $('chat-input');
     if (!inp) return;
@@ -159,99 +147,32 @@ function renderJobs() {
         box = $('jobs-list');
     if (!box) return;
     box.innerHTML = '';
-    allJobs
-        .filter(j => {
-            const matchTab = jobTab === 'active' ? isOpenStatus(j.status) : !isOpenStatus(j.status);
-            return matchTab && (!q || j.job_name.toLowerCase().includes(q) || j.job_number.toLowerCase().includes(q));
-        })
-        .forEach(j => {
-            const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-            box.appendChild(el('div', {
-                className: 'card',
-                style: `cursor:pointer;border-color:${selectedJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
-                onclick: () => loadJobDetail(j.id)
-            }, `<strong>${escHtml(j.job_name)} <span style="color:var(--gold)">#${escHtml(j.job_number)}</span></strong>${reworkBadge}<div style="font-size:12px;color:#aaa;">Install: ${escHtml(j.installation_date || 'N/A')}</div>`));
-        });
-}
-
-async function loadJobDetail(id) {
-    const res = await apiFetch(`/api/jobs/${id}`, {
-        cache: 'no-store'
+    allJobs.filter(j => {
+        const matchTab = jobTab === 'active' ? isOpenStatus(j.status) : !isOpenStatus(j.status);
+        return matchTab && (!q || j.job_name.toLowerCase().includes(q) || j.job_number.toLowerCase().includes(q));
+    }).forEach(j => {
+        const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
+        box.appendChild(el('div', {
+            className: 'card',
+            style: `cursor:pointer;border-color:${selectedJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
+            onclick: () => loadJobDetail(j.id)
+        }, `<strong>${escHtml(j.job_name)} <span style="color:var(--gold)">#${escHtml(j.job_number)}</span></strong>${reworkBadge}<div style="font-size:12px;color:#aaa;">Install: ${escHtml(j.installation_date || 'N/A')}</div>`));
     });
-    if (!res.ok) return;
+}
+async function loadJobDetail(id) {
+    const [res, htmlRes] = await Promise.all([
+        apiFetch('/api/jobs/' + id, {
+            cache: 'no-store'
+        }),
+        apiFetch('/ui/jobs/' + id, {
+            cache: 'no-store'
+        })
+    ]);
+    if (!res.ok || !htmlRes.ok) return;
     selectedJob = await res.json();
     renderJobs();
-
-    const rem = selectedJob.pieces
-        .filter(p => p.completed_qty < p.quantity)
-        .map(p => `<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;">${p.width}" × ${p.height}" — <strong>${p.quantity - p.completed_qty}</strong> of ${p.quantity} left (${escHtml(p.color)} • ${escHtml(p.part_type)}${p.is_slab ? ' • Slab' : ''})</div>`)
-        .join('');
-
-    const done = selectedJob.pieces
-        .filter(p => p.completed_qty >= p.quantity)
-        .map(p => `<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;color:var(--green);">✓ ${p.width}" × ${p.height}" — ${p.quantity} pcs (${escHtml(p.color)} • ${escHtml(p.part_type)})</div>`)
-        .join('');
-
-    const notes = (selectedJob.notes || [])
-        .map(n => `<div style="padding:6px 8px;background:#14171f;border-radius:5px;margin-bottom:5px;font-size:12.5px;"><span style="color:var(--gold);">${escHtml(n.created_at)}${n.author ? ' • ' + escHtml(n.author) : ''}:</span> ${escHtml(n.note_text)}</div>`)
-        .join('');
-
-    const reworkTag = selectedJob.status === 'rework_required' ?
-        ' <span style="background:rgba(220,38,38,0.2);color:#ff8fa3;border:1px solid #dc2626;padding:2px 7px;border-radius:10px;font-size:11px;vertical-align:middle;">REWORK REQUIRED</span>' :
-        '';
-
-    const cs = selectedJob.cost_summary || {};
-    const qPrice = Number(selectedJob.quote_price || 0);
-    const estCost = Number(cs.est_total_cost || 0);
-    const matCost = Number(cs.material_cost || 0);
-    const profit = Number(cs.net_profit || 0);
-    const margin = Number(cs.margin_pct || 0);
-
-    const costBannerHtml = `
-    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin:10px 0;font-size:12.5px;">
-      <span>🛏 Beds Pressed: <strong style="color:var(--gold);">${cs.tables_pressed || 0}</strong> (${Number(cs.sq_ft_pressed || 0).toFixed(1)} sq ft)</span>
-      <span>📐 Est. Material: <strong style="color:#7dd3fc;">$${estCost.toFixed(2)}</strong> (${cs.est_mdf_sheets || 0} MDF • ${cs.est_thermofoil_yards || 0} yds)</span>
-      <span>💸 Actual Pressed Cost: <strong style="color:#ff8fa3;">$${matCost.toFixed(2)}</strong></span>
-      ${qPrice > 0
-        ? `<span>🧾 Quote: <strong style="color:#e5e7eb;">$${qPrice.toFixed(2)}</strong></span>
-           <span>📈 Net Margin: <strong style="color:${profit >= 0 ? 'var(--green)' : '#ff8fa3'};">$${profit.toFixed(2)} (${margin}%)</strong></span>`
-        : `<span style="color:#8b92a5;">Edit job to add Quote $ for live margin</span>`}
-    </div>`;
-
-    $('job-detail').innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-      <h3 style="margin:0;color:var(--gold)">${escHtml(selectedJob.job_name)} (#${escHtml(selectedJob.job_number)})${reworkTag}</h3>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="btn" style="border-color:#e5c07b;color:#e5c07b;" onclick="openIncidentForm('go_back')">↩ Go Back</button>
-        <button class="btn" style="border-color:#ff6478;color:#ff8fa3;" onclick="openIncidentForm('service_call')">🛠 Service Call</button>
-        ${isOpenStatus(selectedJob.status)
-          ? `<button class="btn" onclick="openJobModal(selectedJob)">Edit Job</button><button class="btn-primary" onclick="setStatus(${selectedJob.id},'completed')">Mark Complete</button>`
-          : `<button class="btn" onclick="setStatus(${selectedJob.id},'active')">Reopen</button><button class="btn-primary" onclick="delJob(${selectedJob.id})">Delete Job</button>`}
-      </div>
-    </div>
-
-    <div id="incident-box" class="hidden card" style="margin-top:10px;background:#14171f;border-color:#dc2626;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <strong id="incident-title" style="color:#ff8fa3;">Log Go Back</strong>
-        <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="$('incident-box').classList.add('hidden')">✕</button>
-      </div>
-      <div style="font-size:12px;color:#aaa;margin-bottom:6px;">Submitting will automatically reopen this job as Rework Required and record the reason in Notes &amp; Analytics.</div>
-      <input type="hidden" id="incident-kind" value="go_back">
-      <input type="text" id="incident-reason" placeholder="Reason for Go Back or Service Call..." style="width:100%;margin-bottom:8px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <label style="font-size:13px;color:#e5c07b;cursor:pointer;"><input type="checkbox" id="incident-ccc"> CCC Fault</label>
-        <button class="btn-primary" onclick="submitJobIncident(${selectedJob.id})">Save &amp; Reopen Job</button>
-      </div>
-    </div>
-
-    <p style="font-size:13px;color:#ccc;">Install: ${escHtml(selectedJob.installation_date || 'N/A')} | Received Date: ${escHtml(selectedJob.thermofoil_ready_date || 'N/A')}</p>
-    ${costBannerHtml}
-    <h4>Uncompleted Pieces</h4>${rem || '<span style="color:#888">None</span>'}
-    <h4>Completed Pieces</h4>${done || '<span style="color:#888">None</span>'}
-    <h4>Notes</h4>${notes || '<span style="color:#888">No notes</span>'}
-    <div style="display:flex;gap:6px;margin-top:8px;"><input type="text" id="note-in" placeholder="Add note..." style="flex:1;"><button class="btn-primary" onclick="saveNote(${selectedJob.id})">Save Note</button></div>`;
+    $('job-detail').innerHTML = await htmlRes.text();
 }
-
 async function delJob(id) {
     const res = await apiFetch('/api/jobs/' + id, {
         method: 'DELETE'
@@ -268,7 +189,6 @@ async function delJob(id) {
     $('job-detail').innerHTML = '';
     showToast('Job deleted.');
 }
-
 async function setStatus(id, st) {
     await apiFetch(`/api/jobs/${id}/status`, {
         method: 'POST',
@@ -281,7 +201,6 @@ async function setStatus(id, st) {
     renderJobs();
     $('job-detail').innerHTML = '';
 }
-
 async function saveNote(id) {
     const v = $('note-in').value.trim();
     if (!v) return;
@@ -293,7 +212,6 @@ async function saveNote(id) {
     });
     loadJobDetail(id);
 }
-
 async function checkMlPieceRisk(r) {
     const w = parseFloat(r.querySelector('.rw')?.value) || 0;
     const h = parseFloat(r.querySelector('.rh')?.value) || 0;
@@ -304,10 +222,8 @@ async function checkMlPieceRisk(r) {
     const slab = !!r.querySelector('.r-slab')?.checked;
     const grain = !!r.querySelector('.r-grain')?.checked;
     const ptype = hamper ? 'Hamper' : drawer ? 'Drawer' : 'Door';
-
     const readyDate = $('m-ready')?.value || '';
     const instDate = $('m-inst')?.value || '';
-
     let jobTotalPcs = 0;
     let jobTotalSqft = 0;
     document.querySelectorAll('#m-rows .m-row').forEach(row => {
@@ -317,7 +233,6 @@ async function checkMlPieceRisk(r) {
         jobTotalPcs += rq;
         jobTotalSqft += ((rw * rh) / 144.0) * rq;
     });
-
     let badge = r.querySelector('.ml-risk-badge');
     if (!badge) {
         badge = el('span', {
@@ -330,7 +245,6 @@ async function checkMlPieceRisk(r) {
         badge.textContent = '';
         return;
     }
-
     const res = await apiFetch('/api/ml/predict', {
         method: 'POST',
         body: {
@@ -349,15 +263,12 @@ async function checkMlPieceRisk(r) {
         }
     });
     if (!res.ok) return;
-
     const d = await res.json();
     if (d.risk_pct === undefined || !d.risk_level) return;
-
     const col = d.risk_level === 'HIGH' ? '#ff8fa3' : d.risk_level === 'MEDIUM' ? '#fcd34d' : '#4ade80';
     badge.style.color = col;
     badge.style.border = `1px solid ${col}`;
     badge.textContent = `Risk: ${d.risk_pct}% (${d.risk_level})`;
-
     const rowsBox = $('m-rows');
     if (rowsBox && rowsBox.parentElement) {
         let warnBox = $('ml-schedule-warn');
@@ -379,7 +290,6 @@ async function checkMlPieceRisk(r) {
         }
     }
 }
-
 async function triggerMlRetrain() {
     showToast('Training ML model on latest shop history...');
     const res = await apiFetch('/api/ml/retrain', {
@@ -394,7 +304,6 @@ async function triggerMlRetrain() {
 function updateJobScheduleBanner(extraMlWarnings = []) {
     const rowsBox = $('modal-rows');
     if (!rowsBox || !rowsBox.parentElement) return;
-
     let warnBox = $('ml-schedule-warn');
     if (!warnBox) {
         warnBox = el('div', {
@@ -403,11 +312,9 @@ function updateJobScheduleBanner(extraMlWarnings = []) {
         });
         rowsBox.parentElement.insertBefore(warnBox, rowsBox);
     }
-
     const warnings = [...extraMlWarnings];
     const readyVal = ($('m-therm')?.value || '').trim();
     const instVal = ($('m-inst')?.value || '').trim();
-
     if (readyVal && instVal) {
         const d1 = new Date(readyVal.includes('-') && readyVal.length === 10 ? readyVal + 'T00:00:00' : readyVal);
         const d2 = new Date(instVal.includes('-') && instVal.length === 10 ? instVal + 'T00:00:00' : instVal);
@@ -420,7 +327,6 @@ function updateJobScheduleBanner(extraMlWarnings = []) {
             }
         }
     }
-
     if (warnings.length > 0) {
         warnBox.style.display = 'block';
         warnBox.style.background = 'rgba(245, 158, 11, 0.14)';
@@ -431,7 +337,6 @@ function updateJobScheduleBanner(extraMlWarnings = []) {
         warnBox.style.display = 'none';
     }
 }
-
 async function openJobModal(job) {
     editJobId = job ? job.id : null;
     $('modal-title').textContent = job ? 'Edit Job #' + job.job_number : 'Create New Job';
@@ -441,7 +346,6 @@ async function openJobModal(job) {
     $('m-therm').value = job?.thermofoil_ready_date || '';
     if ($('m-quote')) $('m-quote').value = job?.quote_price || '';
     $('m-paint').checked = !!job?.paintable_mdf;
-
     ['m-inst', 'm-therm'].forEach(id => {
         const inp = $(id);
         if (inp) {
@@ -453,21 +357,17 @@ async function openJobModal(job) {
             inp.onchange = refresh;
         }
     });
-
     const invRes = await apiFetch('/api/inventory', {
         cache: 'no-store'
     });
     if (invRes.ok) allInventory = await invRes.json();
-
     const oldWarn = $('ml-schedule-warn');
     if (oldWarn) oldWarn.style.display = 'none';
-
     $('modal-rows').innerHTML = '';
     if (job?.pieces?.length) job.pieces.forEach(p => addModalRow(p));
     else addModalRow();
     $('job-modal').classList.remove('hidden');
 }
-
 async function checkMlPieceRisk(r) {
     const w = parseFloat(r.querySelector('.rw')?.value) || 0;
     const h = parseFloat(r.querySelector('.rh')?.value) || 0;
@@ -478,10 +378,8 @@ async function checkMlPieceRisk(r) {
     const slab = !!r.querySelector('.r-slab')?.checked;
     const grain = !!r.querySelector('.r-grain')?.checked;
     const ptype = hamper ? 'Hamper' : drawer ? 'Drawer' : 'Door';
-
     const readyDate = $('m-therm')?.value || '';
     const instDate = $('m-inst')?.value || '';
-
     let jobTotalPcs = 0;
     let jobTotalSqft = 0;
     document.querySelectorAll('#modal-rows .m-row').forEach(row => {
@@ -491,7 +389,6 @@ async function checkMlPieceRisk(r) {
         jobTotalPcs += rq;
         jobTotalSqft += ((rw * rh) / 144.0) * rq;
     });
-
     let badge = r.querySelector('.ml-risk-badge');
     if (!badge) {
         badge = el('span', {
@@ -505,7 +402,6 @@ async function checkMlPieceRisk(r) {
         badge.title = '';
         return;
     }
-
     const res = await apiFetch('/api/ml/predict', {
         method: 'POST',
         body: {
@@ -524,16 +420,13 @@ async function checkMlPieceRisk(r) {
         }
     });
     if (!res.ok) return;
-
     const d = await res.json();
     if (d.risk_pct === undefined || !d.risk_level) return;
-
     const col = d.risk_level === 'HIGH' ? '#ff8fa3' : d.risk_level === 'MEDIUM' ? '#fcd34d' : '#4ade80';
     badge.style.color = col;
     badge.style.border = `1px solid ${col}`;
     badge.textContent = `Risk: ${d.risk_pct}% (${d.risk_level})`;
     badge.title = Array.isArray(d.reasons) ? `${d.source}: ${d.reasons.join(' | ')}` : (d.source || '');
-
     const tips = Array.isArray(d.tips) ? d.tips.map(t => `⚡ ${t}`) : [];
     const leadNote = d.est_lead_days ? [`Est. Shop Lead Time for this batch: ~${d.est_lead_days} day(s) from Received to completion.`] : [];
     updateJobScheduleBanner([...(Array.isArray(d.warnings) ? d.warnings : []), ...tips, ...leadNote]);
@@ -545,18 +438,12 @@ function addModalRow(p = {}) {
     const isGrainInit = !!p.wood_grain;
     const isVGrainInit = isGrainInit && !!p.vertical_grain;
     const curCol = p.color || 'White';
-
-    const foilRolls = (allInventory || []).filter(
-        it => String(it.category || '').toLowerCase() === 'thermofoil rolls'
-    );
-    const rollOpts = foilRolls
-        .map(it => {
-            const sel = curCol.toLowerCase() === String(it.name || '').toLowerCase() ? 'selected' : '';
-            const costStr = Number(it.unit_cost) > 0 ? ` — $${Number(it.unit_cost).toFixed(2)}/${escHtml(it.unit)}` : '';
-            return `<option style="background:#14161c;color:#f3f4f6;" value="${escHtml(it.name)}" ${sel}>${escHtml(it.name)} (${it.quantity} ${escHtml(it.unit)}${costStr})</option>`;
-        })
-        .join('');
-
+    const foilRolls = (allInventory || []).filter(it => String(it.category || '').toLowerCase() === 'thermofoil rolls');
+    const rollOpts = foilRolls.map(it => {
+        const sel = curCol.toLowerCase() === String(it.name || '').toLowerCase() ? 'selected' : '';
+        const costStr = Number(it.unit_cost) > 0 ? ` — $${Number(it.unit_cost).toFixed(2)}/${escHtml(it.unit)}` : '';
+        return `<option style="background:#14161c;color:#f3f4f6;" value="${escHtml(it.name)}" ${sel}>${escHtml(it.name)} (${it.quantity} ${escHtml(it.unit)}${costStr})</option>`;
+    }).join('');
     const r = el('div', {
         className: 'm-row',
         style: 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;'
@@ -575,18 +462,15 @@ function addModalRow(p = {}) {
     <label><input type="checkbox" class="r-grain" ${isGrainInit ? 'checked' : ''}> Grain</label>
     <label><input type="checkbox" class="r-vgrain" ${isVGrainInit ? 'checked' : ''} ${isGrainInit ? '' : 'disabled'}> V-Grain</label>
     <button class="btn" onclick="this.parentElement.remove()">✕</button>`);
-
     const rollPick = r.querySelector('.r-roll-pick');
     const colInput = r.querySelector('.rc');
     rollPick.onchange = () => {
         if (rollPick.value) colInput.value = rollPick.value;
     };
-
     const drawEl = r.querySelector('.r-draw');
     const slabEl = r.querySelector('.r-slab');
     const grainEl = r.querySelector('.r-grain');
     const vgrainEl = r.querySelector('.r-vgrain');
-
     const sync = () => {
         if (drawEl.checked) {
             slabEl.checked = false;
@@ -603,17 +487,14 @@ function addModalRow(p = {}) {
         vgrainEl.disabled = !grainEl.checked;
         if (!grainEl.checked) vgrainEl.checked = false;
     };
-
     drawEl.onchange = sync;
     slabEl.onchange = sync;
     grainEl.onchange = sync;
     sync();
     r.addEventListener('change', () => checkMlPieceRisk(r));
     checkMlPieceRisk(r);
-
     $('modal-rows').appendChild(r);
 }
-
 async function submitJobModal() {
     const isPaintable = !!$('m-paint')?.checked;
     const pieces = Array.from(document.querySelectorAll('#modal-rows .m-row')).map(r => {
@@ -636,7 +517,6 @@ async function submitJobModal() {
             vertical_grain: isVGrain
         };
     });
-
     const payload = {
         job_name: $('m-name').value.trim(),
         job_number: $('m-num').value.trim(),
@@ -646,7 +526,6 @@ async function submitJobModal() {
         quote_price: parseFloat($('m-quote')?.value) || 0,
         pieces
     };
-
     const url = editJobId ? `/api/jobs/${editJobId}` : '/api/jobs';
     const res = await apiFetch(url, {
         method: editJobId ? 'PUT' : 'POST',
@@ -658,7 +537,6 @@ async function submitJobModal() {
         data = JSON.parse(rawText);
     } catch (_) {}
     if (!res.ok) return showToast(`(${res.status}) ${data.error || rawText || 'Could not save job.'}`);
-
     $('job-modal').classList.add('hidden');
     allJobs = await (await apiFetch('/api/jobs', {
         cache: 'no-store'
@@ -671,7 +549,6 @@ async function submitJobModal() {
 function exportJobsCsv() {
     downloadServerCsv(`/api/export/jobs.csv?status=${encodeURIComponent(jobTab)}`, `thermo_jobs_${jobTab}.csv`);
 }
-
 async function loadTemplates() {
     const res = await apiFetch('/api/jobs', {
         cache: 'no-store'
@@ -687,7 +564,6 @@ async function loadTemplates() {
     else renderTplPieces();
     await pullTableState();
 }
-
 const selectedTplJobs = new Set();
 
 function renderTplJobs() {
@@ -695,7 +571,6 @@ function renderTplJobs() {
     if (!box) return;
     box.innerHTML = '';
     const openJobs = allJobs.filter(j => isOpenStatus(j.status));
-
     if (openJobs.length) {
         const bar = el('div', {
             style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;font-size:11.5px;'
@@ -711,18 +586,15 @@ function renderTplJobs() {
                 renderTplPieces();
             }
         }, allChecked ? 'Deselect All' : `Select All (${openJobs.length})`));
-
         bar.appendChild(el('span', {
             style: 'color:var(--gold);'
         }, `${selectedTplJobs.size} selected`));
         box.appendChild(bar);
     }
-
     openJobs.forEach(j => {
         const isChecked = selectedTplJobs.has(j.id);
         const isFocused = tplJob?.id === j.id;
         const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-
         const card = el('div', {
             className: 'card',
             style: `cursor:pointer;display:flex;align-items:flex-start;gap:8px;border-color:${isFocused ? 'var(--gold)' : isChecked ? '#7dd3fc' : '#2b303c'}`,
@@ -733,7 +605,6 @@ function renderTplJobs() {
                 await reloadTplJobPieces(j.id);
             }
         });
-
         const cb = el('input', {
             type: 'checkbox',
             style: 'margin-top:3px;cursor:pointer;accent-color:var(--gold);'
@@ -746,26 +617,20 @@ function renderTplJobs() {
             renderTplJobs();
             renderTplPieces();
         };
-
         const info = el('div', {
-                style: 'flex:1;'
-            },
-            `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`
-        );
-
+            style: 'flex:1;'
+        }, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`);
         card.appendChild(cb);
         card.appendChild(info);
         box.appendChild(card);
     });
 }
-
 async function reloadTplJobPieces(jobId) {
     const res = await apiFetch(`/api/jobs/${jobId}/support-pieces`, {
         cache: 'no-store'
     });
     if (!res.ok) return;
     const rawPieces = await res.json();
-
     const stagedByPiece = new Map();
     for (const bed of tables) {
         for (const placed of (bed.placed || [])) {
@@ -774,12 +639,10 @@ async function reloadTplJobPieces(jobId) {
             }
         }
     }
-
     for (const p of rawPieces) {
         const alreadyStaged = stagedByPiece.get(p.id) || 0;
         p.rem = Math.max(0, (Number(p.rem) || 0) - alreadyStaged);
     }
-
     tplPieces.set(jobId, rawPieces);
     renderTplPieces();
 }
@@ -788,21 +651,16 @@ function renderTplPieces() {
     const box = $('tpl-pieces');
     if (!box) return;
     box.innerHTML = '';
-
     const targetCount = selectedTplJobs.size || (tplJob ? 1 : 0);
     if (targetCount > 0) {
-        const btnLabel = targetCount > 1 ?
-            `⚡ Auto-Nest Selected (${targetCount} Jobs)` :
-            '⚡ Auto-Nest All Remaining';
+        const btnLabel = targetCount > 1 ? `⚡ Auto-Nest Selected (${targetCount} Jobs)` : '⚡ Auto-Nest All Remaining';
         box.appendChild(el('button', {
             className: 'btn-primary',
             style: 'width:100%;margin-bottom:8px;padding:8px;',
             onclick: () => autoNestRemaining()
         }, btnLabel));
     }
-
     if (!tplJob) return;
-
     (tplPieces.get(tplJob.id) || []).forEach(p => {
         const ok = p.rem > 0 && (!lockedColor || lockedColor.toLowerCase() === String(p.color || '').toLowerCase());
         box.appendChild(el('div', {
@@ -812,15 +670,7 @@ function renderTplPieces() {
         }, `<strong>(${p.rem} left)</strong> ${p.width}" × ${p.height}" → Sup ${p.sup_w}" × ${p.sup_h}" <span style="color:var(--gold)">[${escHtml(p.color)}]</span>`));
     });
 }
-
-const validSpot = (s, x, y, w, h, ign) =>
-    x >= BORDER - 0.001 && y >= BORDER - 0.001 &&
-    x + w <= BED_W - BORDER + 0.001 && y + h <= BED_H - BORDER + 0.001 &&
-    !s.placed.some(o =>
-        o.id !== ign &&
-        x < o.x + o.w + GAP - 0.001 && x + w + GAP - 0.001 > o.x &&
-        y < o.y + o.h + GAP - 0.001 && y + h + GAP - 0.001 > o.y
-    );
+const validSpot = (s, x, y, w, h, ign) => x >= BORDER - 0.001 && y >= BORDER - 0.001 && x + w <= BED_W - BORDER + 0.001 && y + h <= BED_H - BORDER + 0.001 && !s.placed.some(o => o.id !== ign && x < o.x + o.w + GAP - 0.001 && x + w + GAP - 0.001 > o.x && y < o.y + o.h + GAP - 0.001 && y + h + GAP - 0.001 > o.y);
 
 function findSpot(s, w, h) {
     for (let y = BORDER; y <= BED_H - BORDER - h + 0.001; y += SNAP) {
@@ -835,7 +685,6 @@ function findSpot(s, w, h) {
     }
     return null;
 }
-
 async function pullTableState() {
     if (!authToken) return;
     const res = await apiFetch('/api/table-state', {
@@ -854,7 +703,6 @@ async function pullTableState() {
         renderTplBeds();
     }
 }
-
 async function pushTableState() {
     suppressSse = true;
     try {
@@ -930,14 +778,12 @@ function placeSup(p) {
     renderTplBeds();
     pushTableState();
 }
-
 window.addEventListener('pointerup', () => {
     if (dragState) {
         dragState = null;
         pushTableState();
     }
 });
-
 window.addEventListener('pointermove', e => {
     if (!dragState) return;
     const {
@@ -1065,24 +911,18 @@ function formatMfSummary(v) {
     return `M: ${mStr}  |  F: ${fStr}  (${v.boxes.length} box${v.boxes.length === 1 ? '' : 'es'})`;
 }
 
-
 function renderTplBeds() {
     const wrap = $('tpl-beds');
     if (!wrap) return;
     wrap.innerHTML = '';
-
     const totalUsableArea = (BED_W - BORDER * 2) * (BED_H - BORDER * 2);
     if ($('tpl-lock-banner')) {
-        $('tpl-lock-banner').textContent = lockedColor ?
-            `Active Roll Lock: ${lockedColor} (${tables.length} table${tables.length === 1 ? '' : 's'} active)` :
-            'Roll Lock: Unlocked (Any Color)';
+        $('tpl-lock-banner').textContent = lockedColor ? `Active Roll Lock: ${lockedColor} (${tables.length} table${tables.length === 1 ? '' : 's'} active)` : 'Roll Lock: Unlocked (Any Color)';
     }
-
     tables.forEach((s, idx) => {
         const usedArea = s.placed.reduce((acc, p) => acc + p.w * p.h, 0);
         const freeArea = Math.max(0, totalUsableArea - usedArea);
         const pct = Math.min(100, Math.round((usedArea / totalUsableArea) * 100));
-
         const card = el('div', {
             className: 'card',
             style: 'margin-bottom:16px;'
@@ -1123,50 +963,31 @@ function renderTplBeds() {
         <button class="btn" style="padding:4px 8px;font-size:11.5px;border-color:#f59e0b;color:#fcd34d;" onclick="startBedTimer(${tNum},'press',150,'Membrane Press')">🔥 Press (2:30)</button>
       `));
         }
-
         card.appendChild(hdr);
-
         const gridPx = SCALE;
         const bed = el('div', {
-            style: `position:relative;width:${BED_W * SCALE}px;height:${BED_H * SCALE}px;` +
-                `background-color:#12151d;` +
-                `background-image:linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px),` +
-                `linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px);` +
-                `background-size:${gridPx}px ${gridPx}px;` +
-                `border:2px solid var(--gold);overflow:visible;box-shadow:inset 0 0 0 ${BORDER * SCALE}px rgba(229,192,123,0.08);`
+            style: `position:relative;width:${BED_W * SCALE}px;height:${BED_H * SCALE}px;` + `background-color:#12151d;` + `background-image:linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px),` + `linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px);` + `background-size:${gridPx}px ${gridPx}px;` + `border:2px solid var(--gold);overflow:visible;box-shadow:inset 0 0 0 ${BORDER * SCALE}px rgba(229,192,123,0.08);`
         });
-
         bed.appendChild(el('div', {
-            style: `position:absolute;left:${BORDER * SCALE}px;top:${BORDER * SCALE}px;` +
-                `width:${(BED_W - BORDER * 2) * SCALE}px;height:${(BED_H - BORDER * 2) * SCALE}px;` +
-                `border:1px dashed rgba(229,192,123,0.35);pointer-events:none;box-sizing:border-box;`
+            style: `position:absolute;left:${BORDER * SCALE}px;top:${BORDER * SCALE}px;` + `width:${(BED_W - BORDER * 2) * SCALE}px;height:${(BED_H - BORDER * 2) * SCALE}px;` + `border:1px dashed rgba(229,192,123,0.35);pointer-events:none;box-sizing:border-box;`
         }));
-
         bed.appendChild(el('div', {
             style: 'position:absolute;right:6px;bottom:4px;font-size:10px;color:rgba(255,255,255,0.45);pointer-events:none;'
         }, `100" × 46" Bed • 2" Border • 1" Grid`));
         s.placed.forEach(p => {
             const canRotate = !p.grain || !!p.vgrain;
             const grainBadge = p.grain ? (p.vgrain ? ' [V-Grain]' : ' [Grain 🔒]') : '';
-
             const srcPiece = tplPieces.get(p.jobId)?.find(x => x.id === p.pieceId);
             const variants = getOrBuildVariants(p, srcPiece);
             const vIdx = (p.variantIdx || 0) % (variants.length || 1);
             const activeVar = variants[vIdx] || null;
-            const isRot = activeVar ?
-                (Math.abs(p.w - activeVar.h) < 0.01 && Math.abs(p.h - activeVar.w) < 0.01 && activeVar.w !== activeVar.h) :
-                !!p.rotated;
-
+            const isRot = activeVar ? (Math.abs(p.w - activeVar.h) < 0.01 && Math.abs(p.h - activeVar.w) < 0.01 && activeVar.w !== activeVar.h) : !!p.rotated;
             const pieceEl = el('div', {
-                style: `position:absolute;left:${p.x * SCALE}px;top:${p.y * SCALE}px;width:${p.w * SCALE}px;height:${p.h * SCALE}px;` +
-                    `background:rgba(24,28,38,0.92);border:1.5px solid var(--gold);color:#fff;font-size:11px;` +
-                    `cursor:grab;user-select:none;box-sizing:border-box;`
+                style: `position:absolute;left:${p.x * SCALE}px;top:${p.y * SCALE}px;width:${p.w * SCALE}px;height:${p.h * SCALE}px;` + `background:rgba(24,28,38,0.92);border:1.5px solid var(--gold);color:#fff;font-size:11px;` + `cursor:grab;user-select:none;box-sizing:border-box;`
             });
-
+            // Floating hover tooltip box showing exact M & F piece breakdown
             const hoverTip = el('div', {
-                style: 'display:none;position:absolute;left:0;bottom:calc(100% + 6px);z-index:50;min-width:220px;' +
-                    'background:#0f1219;border:1px solid var(--gold);border-radius:6px;padding:7px 10px;' +
-                    'box-shadow:0 6px 18px rgba(0,0,0,0.75);pointer-events:none;font-size:11.5px;line-height:1.45;color:#f3f4f6;'
+                style: 'display:none;position:absolute;left:0;bottom:calc(100% + 6px);z-index:50;min-width:220px;' + 'background:#0f1219;border:1px solid var(--gold);border-radius:6px;padding:7px 10px;' + 'box-shadow:0 6px 18px rgba(0,0,0,0.75);pointer-events:none;font-size:11.5px;line-height:1.45;color:#f3f4f6;'
             }, `
         <div style="font-weight:700;color:var(--gold);margin-bottom:2px;">#${escHtml(p.jobNum)} • Support ${p.w}" × ${p.h}"</div>
         <div style="color:#7dd3fc;">${escHtml(formatMfSummary(activeVar))}</div>
@@ -1181,7 +1002,6 @@ function renderTplBeds() {
                 hoverTip.style.display = 'none';
                 pieceEl.style.zIndex = '1';
             };
-
             if (activeVar && Array.isArray(activeVar.boxes)) {
                 const mfLayer = el('div', {
                     style: 'position:absolute;inset:0;pointer-events:none;overflow:hidden;'
@@ -1196,40 +1016,34 @@ function renderTplBeds() {
                     const rh = isRot ? bw : bh;
                     const fVertical = isRot ? !activeVar.fAlongH : activeVar.fAlongH;
                     const mCut = Math.max(0.5, b.maleNom - 5.5);
-
+                    // Sub-box outline
                     mfLayer.appendChild(el('div', {
-                        style: `position:absolute;left:${rx * SCALE}px;top:${ry * SCALE}px;width:${rw * SCALE}px;height:${rh * SCALE}px;` +
-                            `border:1px solid rgba(255,255,255,0.18);box-sizing:border-box;`
+                        style: `position:absolute;left:${rx * SCALE}px;top:${ry * SCALE}px;width:${rw * SCALE}px;height:${rh * SCALE}px;` + `border:1px solid rgba(255,255,255,0.18);box-sizing:border-box;`
                     }));
-
                     if (fVertical) {
+                        // Left & Right Female Rails (Blue, full height rh)
                         [rx, rx + rw - 2.75].forEach(fx => {
                             mfLayer.appendChild(el('div', {
-                                style: `position:absolute;left:${fx * SCALE}px;top:${ry * SCALE}px;width:${railPx}px;height:${rh * SCALE}px;` +
-                                    `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` +
-                                    `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;writing-mode:vertical-rl;`
+                                style: `position:absolute;left:${fx * SCALE}px;top:${ry * SCALE}px;width:${railPx}px;height:${rh * SCALE}px;` + `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;writing-mode:vertical-rl;`
                             }, rh * SCALE >= 36 ? `F${b.femaleLen}` : ''));
                         });
+                        // Top & Bottom Male Rails (Amber, between Female rails: width rw - 5.5)
                         [ry, ry + rh - 2.75].forEach(my => {
                             mfLayer.appendChild(el('div', {
-                                style: `position:absolute;left:${(rx + 2.75) * SCALE}px;top:${my * SCALE}px;width:${Math.max(0, rw - 5.5) * SCALE}px;height:${railPx}px;` +
-                                    `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` +
-                                    `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;`
+                                style: `position:absolute;left:${(rx + 2.75) * SCALE}px;top:${my * SCALE}px;width:${Math.max(0, rw - 5.5) * SCALE}px;height:${railPx}px;` + `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;`
                             }, (rw - 5.5) * SCALE >= 30 ? `M${b.maleNom} (${mCut})` : ''));
                         });
                     } else {
+                        // Top & Bottom Female Rails (Blue, full width rw)
                         [ry, ry + rh - 2.75].forEach(fy => {
                             mfLayer.appendChild(el('div', {
-                                style: `position:absolute;left:${rx * SCALE}px;top:${fy * SCALE}px;width:${rw * SCALE}px;height:${railPx}px;` +
-                                    `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` +
-                                    `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;`
+                                style: `position:absolute;left:${rx * SCALE}px;top:${fy * SCALE}px;width:${rw * SCALE}px;height:${railPx}px;` + `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;`
                             }, rw * SCALE >= 36 ? `F${b.femaleLen}` : ''));
                         });
+                        // Left & Right Male Rails (Amber, between Female rails: height rh - 5.5)
                         [rx, rx + rw - 2.75].forEach(mx => {
                             mfLayer.appendChild(el('div', {
-                                style: `position:absolute;left:${mx * SCALE}px;top:${(ry + 2.75) * SCALE}px;width:${railPx}px;height:${Math.max(0, rh - 5.5) * SCALE}px;` +
-                                    `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` +
-                                    `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;writing-mode:vertical-rl;`
+                                style: `position:absolute;left:${mx * SCALE}px;top:${(ry + 2.75) * SCALE}px;width:${railPx}px;height:${Math.max(0, rh - 5.5) * SCALE}px;` + `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;writing-mode:vertical-rl;`
                             }, (rh - 5.5) * SCALE >= 30 ? `M${b.maleNom} (${mCut})` : ''));
                         });
                     }
@@ -1244,7 +1058,6 @@ function renderTplBeds() {
           <div style="font-size:9.5px;color:#e5c07b;">${escHtml(p.color)}${grainBadge}</div>
         </div>
       `);
-
             const ctrl = el('div', {
                 style: 'display:flex;gap:3px;margin-top:4px;'
             });
@@ -1306,10 +1119,8 @@ function renderTplBeds() {
                     pushTableState();
                 }
             }, '✕'));
-
             overlay.appendChild(ctrl);
             pieceEl.appendChild(overlay);
-
             pieceEl.onpointerdown = e => {
                 if (e.target.closest('button')) return;
                 e.preventDefault();
@@ -1325,12 +1136,10 @@ function renderTplBeds() {
             };
             bed.appendChild(pieceEl);
         });
-
         card.appendChild(bed);
         wrap.appendChild(card);
     });
 }
-
 async function clearTables() {
     tables = [];
     lockedColor = null;
@@ -1370,7 +1179,6 @@ function repackTables() {
     renderTplBeds();
     pushTableState();
 }
-
 async function runTables(list) {
     if (!list?.length) return;
     const byJob = new Map();
@@ -1431,9 +1239,7 @@ function renderHingeJobs() {
         }, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
     });
 }
-
 let selectedDrillIdx = 0;
-
 async function renderHingeCalc() {
     const pane = $('hinge-detail');
     if (!pane) return;
@@ -1441,14 +1247,9 @@ async function renderHingeCalc() {
         pane.innerHTML = '<span style="color:#aaa;">Select an active job on the left.</span>';
         return;
     }
-
     const drills = await (await apiFetch(`/api/jobs/${hingeJob.id}/drills?mm=${handleMM}`)).json();
     if (selectedDrillIdx >= drills.length) selectedDrillIdx = 0;
-
-    const presets = new Array(96, 128, 160, 192, 224, 256).map(mm =>
-        `<button class="${!isCustomMM && handleMM === mm ? 'btn-primary' : 'btn'}" onclick="isCustomMM=false;handleMM=${mm};renderHingeCalc();">${mm}mm</button>`
-    ).join('');
-
+    const presets = new Array(96, 128, 160, 192, 224, 256).map(mm => `<button class="${!isCustomMM && handleMM === mm ? 'btn-primary' : 'btn'}" onclick="isCustomMM=false;handleMM=${mm};renderHingeCalc();">${mm}mm</button>`).join('');
     const rows = drills.map((r, i) => {
         const active = i === selectedDrillIdx;
         const bg = active ? 'background:rgba(229,192,123,0.14);' : '';
@@ -1464,7 +1265,6 @@ async function renderHingeCalc() {
       <td style="color:var(--green);">${escHtml(r.hole_2)}</td>
     </tr>`;
     }).join('');
-
     let svgHtml = '';
     const sel = drills[selectedDrillIdx];
     if (sel) {
@@ -1483,7 +1283,6 @@ async function renderHingeCalc() {
         const h1x = x0 + ox * scale,
             h2x = x0 + (L - ox) * scale,
             hy = y0 + dh / 2;
-
         svgHtml = `
       <div class="card" style="margin-top:14px;background:#12151d;border-color:var(--gold);">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
@@ -1508,7 +1307,6 @@ async function renderHingeCalc() {
         </svg>
       </div>`;
     }
-
     pane.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <h3 style="margin:0;color:var(--gold);">${escHtml(hingeJob.job_name)} (#${escHtml(hingeJob.job_number)})</h3>
@@ -1529,69 +1327,22 @@ function exportHingeCsv() {
     if (!hingeJob) return showToast('Select an active job first.');
     downloadServerCsv(`/api/export/hinge/${hingeJob.id}.csv?mm=${handleMM}`, `drawer_drills_${hingeJob.job_number}.csv`);
 }
-
 async function renderInventory() {
-    const res = await apiFetch('/api/inventory', {
-        cache: 'no-store'
-    });
-    if (!res.ok) return;
-    allInventory = await res.json();
     const box = $('inv-list');
     if (!box) return;
-    const q = ($('inv-search')?.value || '').trim().toLowerCase();
+    const q = ($('inv-search')?.value || '').trim();
     const cat = $('inv-cat')?.value || 'All';
-    box.innerHTML = '';
-
-    const totalValue = allInventory.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unit_cost) || 0), 0);
-    const filtered = allInventory.filter(it => {
-        const matchCat = cat === 'All' || String(it.category || '').toLowerCase() === cat.toLowerCase();
-        const matchQ = !q || it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q);
-        return matchCat && matchQ;
-    });
-    const filteredValue = filtered.reduce((sum, it) => sum + (Number(it.quantity) || 0) * (Number(it.unit_cost) || 0), 0);
-
-    box.appendChild(el('div', {
-        style: 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin-bottom:10px;font-size:13px;'
-    }, `
-    <span>📦 Showing <strong>${filtered.length}</strong> SKU(s)</span>
-    <span>Filtered Value: <strong style="color:#7dd3fc;">$${filteredValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-    <span>Total Warehouse Valuation: <strong style="color:var(--green);font-size:14.5px;">$${totalValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-  `));
-
-    if (!filtered.length) {
-        box.appendChild(el('div', {
-            style: 'padding:12px;color:#888;font-size:13px;'
-        }, 'No inventory items match the selected filter.'));
-        return;
-    }
-
-    filtered.forEach(it => {
-        const low = Number(it.quantity) <= Number(it.min_threshold);
-        const uCost = Number(it.unit_cost) || 0;
-        const rowVal = (Number(it.quantity) || 0) * uCost;
-        box.appendChild(el('div', {
-            className: 'card',
-            style: `border-color:${low ? '#ff6478' : '#2b303c'}`
-        }, `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <div>
-          <strong>${escHtml(it.name)}</strong> <span style="color:var(--gold)">[${escHtml(it.category)}]</span>
-          ${low ? '<span style="color:#ff8fa3;font-weight:bold;margin-left:6px;">⚠ LOW STOCK</span>' : ''}
-          <div style="font-size:13px;color:#ccc;margin-top:3px;">
-            Stock: <strong>${it.quantity} ${escHtml(it.unit)}</strong> (Alert at ≤ ${it.min_threshold})
-            • Unit Cost: <strong style="color:#7dd3fc;">$${uCost.toFixed(2)}</strong>
-            • Line Value: <strong style="color:var(--green);">$${rowVal.toFixed(2)}</strong>
-          </div>
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn" onclick="adjInv(${it.id},-1)">-1</button>
-          <button class="btn" onclick="adjInv(${it.id},1)">+1</button>
-          <button class="btn" style="border-color:#ff6478;color:#ff8fa3;" onclick="delInv(${it.id})">Delete</button>
-        </div>
-      </div>`));
-    });
+    const [invRes, htmlRes] = await Promise.all([
+        apiFetch('/api/inventory', {
+            cache: 'no-store'
+        }),
+        apiFetch(`/ui/inventory?q=${encodeURIComponent(q)}&cat=${encodeURIComponent(cat)}`, {
+            cache: 'no-store'
+        })
+    ]);
+    if (invRes.ok) allInventory = await invRes.json();
+    if (htmlRes.ok) box.innerHTML = await htmlRes.text();
 }
-
 async function saveInvItem() {
     const payload = {
         id: parseInt($('inv-id').value, 10) || null,
@@ -1617,7 +1368,6 @@ async function saveInvItem() {
 function openInvForm() {
     $('inv-form')?.classList.toggle('hidden');
 }
-
 async function adjInv(id, delta) {
     await apiFetch(`/api/inventory/${id}/adjust`, {
         method: 'POST',
@@ -1627,7 +1377,6 @@ async function adjInv(id, delta) {
     });
     await renderInventory();
 }
-
 async function delInv(id) {
     const res = await apiFetch('/api/inventory/' + id, {
         method: 'DELETE'
@@ -1671,471 +1420,210 @@ function connectSse() {
         setTimeout(connectSse, 2000);
     };
 }
-
 async function nav(v) {
-    currentView = v;
-    ['hub', 'jobs', 'templates', 'hinge', 'inventory', 'analytics'].forEach(id => {
-        const el = $('view-' + id);
-        if (el) el.classList.toggle('hidden', id !== v);
-    });
-    if (v === 'jobs') {
-        allJobs = await (await apiFetch('/api/jobs', {
-            cache: 'no-store'
-        })).json();
-        renderJobs();
-    }
-    if (v === 'templates') return loadTemplates();
-    if (v === 'hinge') {
-        allJobs = await (await apiFetch('/api/jobs', {
-            cache: 'no-store'
-        })).json();
-        renderHingeJobs();
-    }
-    if (v === 'inventory') return renderInventory();
-    if (v === 'analytics') return loadAnalytics();
-}
-
-function openIncidentForm(kind) {
-    const box = $('incident-box');
-    if (!box) return;
-    $('incident-kind').value = kind;
-    $('incident-title').textContent = kind === 'service_call' ? '🛠 Log Service Call' : '↩ Log Go Back';
-    $('incident-reason').value = '';
-    $('incident-ccc').checked = false;
-    box.classList.remove('hidden');
-    $('incident-reason').focus();
-}
-
-async function submitJobIncident(id) {
-    const kind = $('incident-kind').value;
-    const reason = $('incident-reason').value.trim();
-    const ccc_fault = $('incident-ccc').checked;
-    if (!reason) return showToast('Please enter a reason for the Go Back or Service Call.');
-    const res = await apiFetch(`/api/jobs/${id}/incident`, {
-        method: 'POST',
-        body: {
-            kind,
-            reason,
-            ccc_fault
-        }
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return showToast(data.error || 'Could not save record.');
-    allJobs = await (await apiFetch('/api/jobs')).json();
-    jobTab = 'active';
-    await loadJobDetail(id);
-    showToast(kind === 'service_call' ? 'Service Call logged & job reopened.' : 'Go Back logged & job reopened.');
-}
-
-let currentAnalyticsPeriod = 'week';
-
-let sessionStartMs = Date.now();
-
-setInterval(() => {
-    if (authToken && !document.hidden) {
-        apiFetch('/api/telemetry/ping', {
-            method: 'POST'
-        }).catch(() => {});
-    }
-}, 15000);
-
-function fmtDuration(secs) {
-    const h = Math.floor(secs / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    return h > 0 ? `${h}h ${m}m` : `${m}m ${secs % 60}s`;
-}
-
-const CHART_PALETTE = ['#e5c07b', '#7dd3fc', '#86efac', '#c4b5fd', '#fda4af', '#fcd34d', '#67e8f9', '#f9a8d4'];
-
-function buildDonutSvg(breakdown) {
-    if (!breakdown.length) {
-        return `<div style="width:170px;height:170px;border-radius:50%;border:14px solid #252936;display:flex;align-items:center;justify-content:center;color:#777;font-size:12px;">No Data</div>`;
-    }
-    const totalJobsSum = breakdown.reduce((acc, c) => acc + c.job_count, 0) || 1;
-    const r = 64,
-        cx = 85,
-        cy = 85,
-        circ = 2 * Math.PI * r;
-    let offset = 0;
-
-    const slices = breakdown.map((item, idx) => {
-        const frac = item.job_count / totalJobsSum;
-        const dash = frac * circ;
-        const col = CHART_PALETTE[idx % CHART_PALETTE.length];
-        const seg = `<circle r="${r}" cx="${cx}" cy="${cy}" fill="transparent" stroke="${col}" stroke-width="20"
-      stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}"
-      stroke-dashoffset="${(-offset).toFixed(2)}"
-      transform="rotate(-90 ${cx} ${cy})"
-      style="cursor:pointer;transition:opacity 0.15s;"
-      onmouseenter="$('donut-hover-lbl').textContent='${escHtml(item.color)}: ${item.job_pct}% of jobs (${item.job_count})'"
-      onmouseleave="$('donut-hover-lbl').textContent='Hover slice for %'">
-      <title>${escHtml(item.color)} — ${item.job_pct}% of jobs (${item.job_count} jobs, ${item.pieces_count} pcs)</title>
-    </circle>`;
-        offset += dash;
-        return seg;
-    }).join('');
-
-    return `
-    <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
-      <svg width="170" height="170" viewBox="0 0 170 170">
-        <circle r="${r}" cx="${cx}" cy="${cy}" fill="transparent" stroke="#1e222d" stroke-width="20"></circle>
-        ${slices}
-        <text x="${cx}" y="${cy - 3}" text-anchor="middle" fill="#f3f4f6" font-size="16" font-weight="700">${breakdown.length}</text>
-        <text x="${cx}" y="${cy + 13}" text-anchor="middle" fill="#8b92a5" font-size="10">COLORS</text>
-      </svg>
-      <div id="donut-hover-lbl" style="font-size:11.5px;color:#7dd3fc;min-height:16px;text-align:center;">Hover slice for %</div>
-    </div>`;
-}
-
-async function loadAnalytics(period = currentAnalyticsPeriod) {
-    currentAnalyticsPeriod = period;
-    document.querySelectorAll('#analytics-tabs button').forEach(b => {
-        b.className = b.getAttribute('data-period') === period ? 'btn-primary' : 'btn';
-    });
-    const box = $('analytics-body');
-    if (!box) return;
-
-    const res = await apiFetch(`/api/analytics?period=${encodeURIComponent(period)}`, {
-        cache: 'no-store'
-    });
-    if (!res.ok) {
-        box.innerHTML = '<span style="color:#ff8fa3;">Failed to load analytics.</span>';
-        return;
-    }
-    const payload = await res.json();
-    const d = payload.report || payload;
-    const t = payload.telemetry || {};
-    const thisSessionSecs = Math.floor((Date.now() - sessionStartMs) / 1000);
-    const breakdown = Array.isArray(d.color_breakdown) ? d.color_breakdown : [];
-
-    const metrics = [{
-            label: 'Jobs Ran',
-            val: d.jobs_ran,
-            sub: `Out of ${d.total_all_time_jobs ?? 0} total shop jobs created`,
-            color: 'var(--gold)'
-        },
-        {
-            label: 'Tables Ran',
-            val: d.tables_ran,
-            sub: 'Full or partial 100" × 46" beds pressed',
-            color: 'var(--gold)'
-        },
-        {
-            label: 'Pieces Ran',
-            val: d.pieces_ran,
-            sub: 'Individual MDF components completed',
-            color: 'var(--green)'
-        },
-        {
-            label: 'Square Footage in Material (MDF) Ran',
-            val: `${d.mdf_sq_ft} sq ft`,
-            sub: 'Net surface area pressed',
-            color: 'var(--green)'
-        },
-        {
-            label: 'Yards of Thermofoil Ran',
-            val: `${d.thermofoil_yards} yds`,
-            sub: 'Calculated at 3 yards per table run',
-            color: '#7dd3fc'
-        },
-        {
-            label: 'Total Material Cost Ran',
-            val: `$${Number(d.material_cost_ran || 0).toFixed(2)}`,
-            sub: 'MDF sheets + Thermofoil rolls consumed in period',
-            color: 'var(--green)'
-        },
-        {
-            label: 'Avg Cost per Pressed Table',
-            val: `$${Number(d.avg_cost_per_table || 0).toFixed(2)}`,
-            sub: 'Average material spend per 100" × 46" bed run',
-            color: '#7dd3fc'
-        },
-        {
-            label: 'Estimated Rework Loss',
-            val: `$${Number(d.estimated_rework_loss || 0).toFixed(2)}`,
-            sub: 'Material cost attributed to Go Backs & Service Calls',
-            color: '#ff8fa3'
-        },
-        {
-            label: 'Go Backs (All-Time Job Rate)',
-            val: `${d.go_backs} (${d.go_back_job_pct ?? 0}%)`,
-            sub: `${d.go_back_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.go_backs_ccc}`,
-            color: '#e5c07b'
-        },
-        {
-            label: 'Service Calls (All-Time Job Rate)',
-            val: `${d.service_calls} (${d.service_call_job_pct ?? 0}%)`,
-            sub: `${d.service_call_job_pct ?? 0}% of all jobs past & present • CCC Fault: ${d.service_calls_ccc}`,
-            color: '#ff8fa3'
-        }
-    ];
-
-    const listRows = metrics.map(m => `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:11px 16px;border-bottom:1px solid #232734;">
-      <div>
-        <div style="font-size:13.5px;font-weight:600;color:#f3f4f6;">${m.label}</div>
-        <div style="font-size:11.5px;color:#8b92a5;margin-top:2px;">${m.sub}</div>
-      </div>
-      <div style="font-size:17px;font-weight:700;color:${m.color};font-variant-numeric:tabular-nums;">${m.val}</div>
-    </div>`).join('');
-
-    const colorBarsHtml = breakdown.length ?
-        breakdown.map((c, idx) => {
-            const barCol = CHART_PALETTE[idx % CHART_PALETTE.length];
-            return `
-          <div style="padding:9px 14px;border-bottom:1px solid #202430;">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;margin-bottom:4px;">
-              <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${barCol};margin-right:6px;"></span><strong>${escHtml(c.color)}</strong></span>
-              <span style="color:${barCol};font-weight:700;">${c.job_pct}% of jobs <span style="color:#8b92a5;font-weight:400;">(${c.job_count} jobs • ${c.pieces_count} pcs • ${c.sq_ft} sq ft • $${Number(c.cost_spent || 0).toFixed(2)})</span></span>
-            </div>
-            <div style="height:6px;background:#14171f;border-radius:4px;overflow:hidden;">
-              <div style="height:100%;width:${Math.min(100, c.job_pct)}%;background:${barCol};border-radius:4px;"></div>
-            </div>
-          </div>`;
-        }).join('') :
-        '<div style="padding:12px 14px;color:#777;font-size:12.5px;">No thermofoil colors ran in this timeframe.</div>';
-
-    const ftrPct = d.first_time_right_pct ?? 100;
-    const gbPct = d.go_back_job_pct ?? 0;
-    const scPct = d.service_call_job_pct ?? 0;
-    let mlForecastHtml = '';
-    const fcRes = await apiFetch('/api/ml/forecast', {
-        cache: 'no-store'
-    });
-    if (fcRes.ok) {
-        const fc = await fcRes.json();
-        const rows = (fc.items || []).map(it => {
-            const warn = it.shortfall > 0 ?
-                `<span style="color:#ff8fa3;font-weight:700;">SHORTFALL: ${it.shortfall} ${escHtml(it.unit)}</span>` :
-                it.days_left !== null ?
-                `<span style="color:#7dd3fc;font-weight:600;">~${it.days_left} days left</span>` :
-                '<span style="color:#8b92a5;">No recent burn</span>';
-            return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #232734;font-size:13px;">
-				<span><strong>${escHtml(it.name)}</strong> <span style="color:#9ca3af;">(${it.on_hand} ${escHtml(it.unit)} on hand • Open jobs need ${it.open_jobs_need})</span></span>
-				<span>${warn}</span>
-			</div>`;
-        }).join('');
-
-        const mi = fc.model_insights || {};
-        const conflictsHtml = Array.isArray(fc.conflicts) && fc.conflicts.length ?
-            `<div style="margin-top:8px;padding:8px 10px;background:rgba(220,38,38,0.12);border:1px solid #dc2626;border-radius:6px;font-size:12.5px;color:#ff8fa3;">
-				<strong>🚨 Schedule &amp; Capacity Conflicts:</strong><br>${fc.conflicts.map(c => `• ${escHtml(c)}`).join('<br>')}
-			</div>` : '';
-        const batchHtml = Array.isArray(fc.batch_opportunities) && fc.batch_opportunities.length ?
-            `<div style="margin-top:8px;padding:8px 10px;background:rgba(16,185,129,0.12);border:1px solid #10b981;border-radius:6px;font-size:12.5px;color:#6ee7b7;">
-				<strong>⚡ Speed-Up &amp; Same-Color Batching Opportunities:</strong><br>${fc.batch_opportunities.map(b => `• ${escHtml(b)}`).join('<br>')}
-			</div>` : '';
-        const driversHtml = Array.isArray(mi.top_drivers) && mi.top_drivers.length ?
-            `<div style="margin-top:10px;padding-top:8px;border-top:1px solid #232734;font-size:12px;color:#9ca3af;">
-				<strong style="color:var(--gold);">Top Learned Risk Drivers (${mi.n_samples || 0} pcs${mi.cv_auc ? ` • ROC-AUC ${mi.cv_auc}%` : ''}):</strong>
-				${mi.top_drivers.map(([k, v]) => `<span style="display:inline-block;background:#14171f;border:1px solid #2c3140;border-radius:4px;padding:1px 6px;margin:2px 4px 0 0;color:#e5e7eb;">${escHtml(k)} (${v}%)</span>`).join('')}
-			</div>` :
-            '';
-
-        mlForecastHtml = `
-      <div class="card" style="padding:14px 16px;border-color:#7dd3fc;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
-          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:#7dd3fc;text-transform:uppercase;">🧠 ML Inventory Depletion &amp; Open Demand Forecast</span>
-          <span style="font-size:11.5px;color:#8b92a5;">Avg ${fc.avg_sqft_per_table} sq ft/table</span>
-        </div>
-        <div style="font-size:13px;color:#e5e7eb;margin-bottom:8px;padding:6px 10px;background:#14171f;border-radius:6px;">
-          Open Queue: <strong>${fc.open_jobs_sqft} sq ft</strong> • Est. Press Tables Needed: <strong style="color:var(--gold);">${fc.est_tables_for_open_jobs}</strong>
-        </div>
-        ${rows || '<div style="color:#888;font-size:12.5px;">No inventory items found.</div>'}
-        ${driversHtml}
-      </div>`;
-    }
-
-    box.innerHTML = `
-    <div style="max-width:840px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
-      <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;background:#14171f;border:1px solid #282d3c;border-radius:8px;padding:8px 14px;font-size:12px;color:#9ca3af;">
-        <span>👁 Visits: <strong style="color:#e5e7eb;">${t.visits ?? 1}</strong></span>
-        <span>⏱ Session: <strong style="color:var(--green);">${fmtDuration(thisSessionSecs)}</strong></span>
-        <span>🕒 Total Shop Time: <strong style="color:#7dd3fc;">${fmtDuration(t.active_secs ?? thisSessionSecs)}</strong></span>
-        <span>🟢 Active Devices: <strong style="color:var(--gold);">${t.active_sessions ?? 1}</strong></span>
-      </div>
-
-      <div class="card" style="padding:14px 16px;border-color:#34394a;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
-          <strong style="font-size:12.5px;color:var(--gold);text-transform:uppercase;letter-spacing:0.5px;">All-Time Job Quality &amp; Rework Ratio (${d.total_all_time_jobs ?? 0} Total Jobs)</strong>
-          <span style="font-size:12px;color:var(--green);">First-Time-Right: <strong>${ftrPct}%</strong></span>
-        </div>
-        <div style="height:12px;background:#14171f;border-radius:6px;overflow:hidden;display:flex;" title="First-Time-Right ${ftrPct}% | Go Backs ${gbPct}% | Service Calls ${scPct}%">
-          <div style="width:${ftrPct}%;background:var(--green);" title="Clean Jobs: ${ftrPct}%"></div>
-          <div style="width:${gbPct}%;background:#e5c07b;" title="Go Backs: ${gbPct}%"></div>
-          <div style="width:${scPct}%;background:#dc2626;" title="Service Calls: ${scPct}%"></div>
-        </div>
-        <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:11.5px;color:#9ca3af;margin-top:7px;">
-          <span><span style="color:var(--green);">●</span> Clean / No Issues: <strong>${ftrPct}%</strong></span>
-          <span><span style="color:#e5c07b;">●</span> Go Backs: <strong>${gbPct}%</strong></span>
-          <span><span style="color:#ff8fa3;">●</span> Service Calls: <strong>${scPct}%</strong></span>
-        </div>
-      </div>
-
-      <div class="card" style="padding:0;overflow:hidden;border-color:#34394a;">
-        <div style="padding:10px 16px;background:#161922;border-bottom:1px solid #2c3140;display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:var(--gold);text-transform:uppercase;">Production &amp; Financial Telemetry</span>
-          <span style="font-size:11.5px;color:#8b92a5;">${t.active_jobs ?? 0} Active • ${t.completed_jobs ?? 0} Completed</span>
-        </div>
-        ${listRows}
-      </div>
-
-      <div class="card" style="padding:14px 16px;border-color:#34394a;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <span style="font-size:12px;font-weight:700;letter-spacing:0.6px;color:#7dd3fc;text-transform:uppercase;">Thermofoil Usage % Relative to Jobs Ran (${breakdown.length} Colors)</span>
-          <span style="font-size:11.5px;color:#8b92a5;">Scrollable breakdown</span>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;">
-          ${buildDonutSvg(breakdown)}
-          <div style="flex:1;min-width:260px;max-height:220px;overflow-y:auto;background:#14171f;border:1px solid #262a35;border-radius:8px;">
-            ${colorBarsHtml}
-          </div>
-        </div>
-      </div>
-
-      ${mlForecastHtml}
-    </div>`;
-};
-
-const bedTimers = new Map();
-
-function playTimerChime() {
-    try {
-        const ctx = new(window.AudioContext || window.webkitAudioContext)();
-        [880, 1174.66].forEach((freq, i) => {
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.frequency.value = freq;
-            gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.4);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(ctx.currentTime + i * 0.18);
-            osc.stop(ctx.currentTime + i * 0.18 + 0.42);
+        currentView = v;
+        ['hub', 'jobs', 'templates', 'hinge', 'inventory', 'analytics'].forEach(id => {
+            const el = $('view-' + id);
+            if (el) el.classList.toggle('hidden', id !== v);
         });
-    } catch (_) {}
-}
-
-function startBedTimer(tableNum, mode, defaultSec, label) {
-    bedTimers.set(tableNum, {
-        mode,
-        remSec: defaultSec,
-        running: true,
-        label
-    });
-    renderTplBeds();
-}
-
-function stopBedTimer(tableNum) {
-    bedTimers.delete(tableNum);
-    renderTplBeds();
-}
-
-setInterval(() => {
-    let dirty = false;
-    for (const [tNum, t] of bedTimers.entries()) {
-        if (!t.running) continue;
-        t.remSec = Math.max(0, t.remSec - 1);
-        dirty = true;
-        if (t.remSec === 0) {
-            t.running = false;
-            playTimerChime();
-            showToast(`⏰ Table #${tNum}: ${t.label} complete!`);
+        if (v === 'jobs') {
+            allJobs = await (await apiFetch('/api/jobs', {
+                cache: 'no-store'
+            })).json();
+            renderJobs();
         }
-    }
-    if (dirty && currentView === 'templates') renderTplBeds();
-}, 1000);
-
-async function autoNestRemaining() {
-    const jobIds = selectedTplJobs.size ?
-        [...selectedTplJobs] :
-        (tplJob ? [tplJob.id] : []);
-    if (!jobIds.length) return showToast('Select one or more active jobs on the left first.');
-
-    const candidates = [];
-    for (const jid of jobIds) {
-        const jobObj = allJobs.find(j => j.id === jid);
-        if (!jobObj || !isOpenStatus(jobObj.status)) continue;
-        if (!tplPieces.has(jid)) {
-            await reloadTplJobPieces(jid);
+        if (v === 'templates') return loadTemplates();
+        if (v === 'hinge') {
+            allJobs = await (await apiFetch('/api/jobs', {
+                cache: 'no-store'
+            })).json();
+            renderHingeJobs();
         }
-        const list = tplPieces.get(jid) || [];
-        for (const p of list) {
-            if (p.rem <= 0) continue;
-            const v0 = p.variants?.at(0) || {
-                w: p.sup_w,
-                h: p.sup_h
-            };
-            candidates.push({
-                jobId: jobObj.id,
-                jobNum: jobObj.job_number,
-                pieceId: p.id,
-                color: p.color,
-                w: v0.w,
-                h: v0.h,
-                rem: p.rem,
-                grain: !!p.wood_grain,
-                vgrain: !!p.vertical_grain
+        if (v === 'inventory') return renderInventory();
+        if (v === 'analytics') return loadAnalytics();
+        if (v === 'hub') {
+            const r = await apiFetch('/ui/hub', {
+                cache: 'no-store'
             });
+            if (r.ok && $('hub-pulse')) $('hub-pulse').innerHTML = await r.text();
         }
-    }
 
-    if (!candidates.length) return showToast('No remaining pieces to auto-nest across the selected job(s).');
-
-    const res = await apiFetch('/api/nest/auto', {
-        method: 'POST',
-        body: {
-            tables,
-            lockedColor,
-            candidates
+        function openIncidentForm(kind) {
+            const box = $('incident-box');
+            if (!box) return;
+            $('incident-kind').value = kind;
+            $('incident-title').textContent = kind === 'service_call' ? '🛠 Log Service Call' : '↩ Log Go Back';
+            $('incident-reason').value = '';
+            $('incident-ccc').checked = false;
+            box.classList.remove('hidden');
+            $('incident-reason').focus();
         }
-    });
-    if (!res.ok) return showToast('Auto-nest failed.');
-    const data = await res.json();
-    tables = data.tables || [];
-    lockedColor = data.lockedColor || null;
-    for (const jid of jobIds) {
-        await reloadTplJobPieces(jid);
-    }
-    renderTplBeds();
-    showToast(`Auto-nested ${data.placed_count} piece(s) from ${jobIds.length} job(s) across ${tables.length} press bed(s).`);
-}
+        async function submitJobIncident(id) {
+            const kind = $('incident-kind').value;
+            const reason = $('incident-reason').value.trim();
+            const ccc_fault = $('incident-ccc').checked;
+            if (!reason) return showToast('Please enter a reason for the Go Back or Service Call.');
+            const res = await apiFetch(`/api/jobs/${id}/incident`, {
+                method: 'POST',
+                body: {
+                    kind,
+                    reason,
+                    ccc_fault
+                }
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) return showToast(data.error || 'Could not save record.');
+            allJobs = await (await apiFetch('/api/jobs')).json();
+            jobTab = 'active';
+            await loadJobDetail(id);
+            showToast(kind === 'service_call' ? 'Service Call logged & job reopened.' : 'Go Back logged & job reopened.');
+        }
+        async function loadAnalytics(period = currentAnalyticsPeriod) {
+            currentAnalyticsPeriod = period;
+            document.querySelectorAll('#analytics-tabs button').forEach(b => {
+                b.className = b.getAttribute('data-period') === period ? 'btn-primary' : 'btn';
+            });
+            const box = $('analytics-body');
+            if (!box) return;
+            const secs = Math.floor((Date.now() - sessionStartMs) / 1000);
+            const res = await apiFetch(`/ui/analytics?period=${encodeURIComponent(period)}&sessionSecs=${secs}`, {
+                cache: 'no-store'
+            });
+            box.innerHTML = res.ok ? await res.text() : '<span style="color:#ff8fa3;">Failed to load analytics.</span>';
+        }
+        let currentAnalyticsPeriod = 'week';
+        let sessionStartMs = Date.now();
+        setInterval(() => {
+            if (authToken && !document.hidden) {
+                apiFetch('/api/telemetry/ping', {
+                    method: 'POST'
+                }).catch(() => {});
+            }
+        }, 15000);
+        const bedTimers = new Map();
 
-async function openAdminConsole() {
-    const modal = $('admin-modal');
-    const body = $('admin-console-body');
-    if (!modal || !body) return;
-    modal.classList.remove('hidden');
-    body.innerHTML = '<div style="padding:16px;color:#aaa;">Verifying SHA-256 audit hash chain...</div>';
+        function playTimerChime() {
+            try {
+                const ctx = new(window.AudioContext || window.webkitAudioContext)();
+                [880, 1174.66].forEach((freq, i) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.frequency.value = freq;
+                    gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.4);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(ctx.currentTime + i * 0.18);
+                    osc.stop(ctx.currentTime + i * 0.18 + 0.42);
+                });
+            } catch (_) {}
+        }
 
-    const [auditRes, usersRes] = await Promise.all([
-        apiFetch('/api/audit', {
-            cache: 'no-store'
-        }),
-        apiFetch('/api/admin/users', {
-            cache: 'no-store'
-        })
-    ]);
+        function startBedTimer(tableNum, mode, defaultSec, label) {
+            bedTimers.set(tableNum, {
+                mode,
+                remSec: defaultSec,
+                running: true,
+                label
+            });
+            renderTplBeds();
+        }
 
-    if (!auditRes.ok || !usersRes.ok) {
-        body.innerHTML = '<div style="padding:16px;color:#ff8fa3;">Admin access required to view the Security &amp; Audit Console.</div>';
-        return;
-    }
-
-    const auditData = await auditRes.json();
-    const users = await usersRes.json();
-    const v = auditData.verify || {};
-    const entries = Array.isArray(auditData.entries) ? auditData.entries : [];
-
-    const chainBanner = v.valid ?
-        `<div style="padding:10px 14px;border-radius:8px;background:rgba(74,222,128,0.12);border:1px solid var(--green);color:var(--green);margin-bottom:12px;font-size:13px;">
+        function stopBedTimer(tableNum) {
+            bedTimers.delete(tableNum);
+            renderTplBeds();
+        }
+        setInterval(() => {
+            let dirty = false;
+            for (const [tNum, t] of bedTimers.entries()) {
+                if (!t.running) continue;
+                t.remSec = Math.max(0, t.remSec - 1);
+                dirty = true;
+                if (t.remSec === 0) {
+                    t.running = false;
+                    playTimerChime();
+                    showToast(`⏰ Table #${tNum}: ${t.label} complete!`);
+                }
+            }
+            if (dirty && currentView === 'templates') renderTplBeds();
+        }, 1000);
+        async function autoNestRemaining() {
+            const jobIds = selectedTplJobs.size ? [...selectedTplJobs] : (tplJob ? [tplJob.id] : []);
+            if (!jobIds.length) return showToast('Select one or more active jobs on the left first.');
+            const candidates = [];
+            for (const jid of jobIds) {
+                const jobObj = allJobs.find(j => j.id === jid);
+                if (!jobObj || !isOpenStatus(jobObj.status)) continue;
+                if (!tplPieces.has(jid)) {
+                    await reloadTplJobPieces(jid);
+                }
+                const list = tplPieces.get(jid) || [];
+                for (const p of list) {
+                    if (p.rem <= 0) continue;
+                    const v0 = p.variants?.at(0) || {
+                        w: p.sup_w,
+                        h: p.sup_h
+                    };
+                    candidates.push({
+                        jobId: jobObj.id,
+                        jobNum: jobObj.job_number,
+                        pieceId: p.id,
+                        color: p.color,
+                        w: v0.w,
+                        h: v0.h,
+                        rem: p.rem,
+                        grain: !!p.wood_grain,
+                        vgrain: !!p.vertical_grain
+                    });
+                }
+            }
+            if (!candidates.length) return showToast('No remaining pieces to auto-nest across the selected job(s).');
+            const res = await apiFetch('/api/nest/auto', {
+                method: 'POST',
+                body: {
+                    tables,
+                    lockedColor,
+                    candidates
+                }
+            });
+            if (!res.ok) return showToast('Auto-nest failed.');
+            const data = await res.json();
+            tables = data.tables || [];
+            lockedColor = data.lockedColor || null;
+            for (const jid of jobIds) {
+                await reloadTplJobPieces(jid);
+            }
+            renderTplBeds();
+            showToast(`Auto-nested ${data.placed_count} piece(s) from ${jobIds.length} job(s) across ${tables.length} press bed(s).`);
+        }
+        async function openAdminConsole() {
+            const modal = $('admin-modal');
+            const body = $('admin-console-body');
+            if (!modal || !body) return;
+            modal.classList.remove('hidden');
+            body.innerHTML = '<div style="padding:16px;color:#aaa;">Verifying SHA-256 audit hash chain...</div>';
+            const [auditRes, usersRes] = await Promise.all([
+                apiFetch('/api/audit', {
+                    cache: 'no-store'
+                }),
+                apiFetch('/api/admin/users', {
+                    cache: 'no-store'
+                })
+            ]);
+            if (!auditRes.ok || !usersRes.ok) {
+                body.innerHTML = '<div style="padding:16px;color:#ff8fa3;">Admin access required to view the Security &amp; Audit Console.</div>';
+                return;
+            }
+            const auditData = await auditRes.json();
+            const users = await usersRes.json();
+            const v = auditData.verify || {};
+            const entries = Array.isArray(auditData.entries) ? auditData.entries : [];
+            const chainBanner = v.valid ? `<div style="padding:10px 14px;border-radius:8px;background:rgba(74,222,128,0.12);border:1px solid var(--green);color:var(--green);margin-bottom:12px;font-size:13px;">
          ✓ <strong>SHA-256 Audit Chain Verified:</strong> ${v.total_entries} immutable entries • Head Hash: <code style="font-size:11px;color:#e5e7eb;">${escHtml(String(v.head_hash || '').slice(0, 24))}…</code>
-       </div>` :
-        `<div style="padding:10px 14px;border-radius:8px;background:rgba(220,38,38,0.2);border:1px solid #dc2626;color:#ff8fa3;margin-bottom:12px;font-size:13px;">
+       </div>` : `<div style="padding:10px 14px;border-radius:8px;background:rgba(220,38,38,0.2);border:1px solid #dc2626;color:#ff8fa3;margin-bottom:12px;font-size:13px;">
          ⚠ <strong>AUDIT CHAIN TAMPER ALERT:</strong> Verification failed at sequence #${v.broken_at_seq ?? '?'}!
        </div>`;
-
-    const userRows = users.map(u => `
+            const userRows = users.map(u => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #232734;font-size:13px;">
       <div><strong>${escHtml(u.username)}</strong> <span style="color:#888;font-size:11px;">(Joined ${escHtml(u.created_at)})</span></div>
       <select onchange="setOperatorRole('${escHtml(u.username)}', this.value)" style="background:#14161c;color:#fff;border:1px solid #4a5060;border-radius:5px;padding:4px 8px;">
@@ -2144,9 +1632,7 @@ async function openAdminConsole() {
         <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
       </select>
     </div>`).join('');
-
-    const auditRows = entries.length ?
-        entries.map(e => `
+            const auditRows = entries.length ? entries.map(e => `
         <div style="padding:8px 12px;border-bottom:1px solid #202430;font-size:12px;">
           <div style="display:flex;justify-content:space-between;color:var(--gold);">
             <span><strong>#${e.seq} ${escHtml(e.action)}</strong> • ${escHtml(e.target)}</span>
@@ -2154,10 +1640,8 @@ async function openAdminConsole() {
           </div>
           <div style="color:#d1d5db;margin-top:2px;">${escHtml(e.details)}</div>
           <div style="color:#6b7280;font-size:10.5px;font-family:monospace;margin-top:2px;">SHA-256: ${escHtml(e.entry_hash)}</div>
-        </div>`).join('') :
-        '<div style="padding:12px;color:#777;font-size:12px;">No audit events recorded yet.</div>';
-
-    body.innerHTML = `
+        </div>`).join('') : '<div style="padding:12px;color:#777;font-size:12px;">No audit events recorded yet.</div>';
+            body.innerHTML = `
     ${chainBanner}
     <div class="card" style="padding:0;margin-bottom:12px;overflow:hidden;">
       <div style="padding:8px 12px;background:#161922;border-bottom:1px solid #2c3140;font-size:12px;font-weight:700;color:var(--gold);text-transform:uppercase;">Operator Roles (RBAC)</div>
@@ -2167,85 +1651,75 @@ async function openAdminConsole() {
       <div style="padding:8px 12px;background:#161922;border-bottom:1px solid #2c3140;font-size:12px;font-weight:700;color:#7dd3fc;text-transform:uppercase;">Recent Cryptographic Audit Log (Last 100)</div>
       <div style="max-height:280px;overflow-y:auto;">${auditRows}</div>
     </div>`;
-}
-
-async function setOperatorRole(username, role) {
-    const res = await apiFetch('/api/admin/users/role', {
-        method: 'POST',
-        body: {
-            username,
-            role
         }
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        showToast(d.error || 'Could not update role.');
-        return openAdminConsole();
-    }
-    showToast(`Updated ${username} to ${role.toUpperCase()}.`);
-    await openAdminConsole();
-}
-
-async function triggerHotBackup() {
-    const res = await apiFetch('/api/backup', {
-        method: 'POST'
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) return showToast(d.error || 'Backup failed.');
-    showToast(`SQLite Hot Backup saved: ${d.path}`);
-    await openAdminConsole();
-}
-
-async function refreshReorderBell() {
-    if (!authToken) return;
-    const res = await apiFetch('/api/reorder-alerts', {
-        cache: 'no-store'
-    });
-    if (!res.ok) return;
-    const list = await res.json();
-    const unread = list.filter(a => !a.acknowledged).length;
-    const btn = $('reorder-bell-btn');
-    if (btn) {
-        btn.innerHTML = unread > 0 ?
-            `🔔 <span style="color:#ff8fa3;font-weight:700;">Reorder Alerts (${unread})</span>` :
-            '🔔 Alerts (0)';
-        btn.style.borderColor = unread > 0 ? '#dc2626' : '#f59e0b';
-    }
-    const box = $('reorder-alerts-list');
-    if (box) {
-        box.innerHTML = list.length ?
-            list.map(a => `
+        async function setOperatorRole(username, role) {
+            const res = await apiFetch('/api/admin/users/role', {
+                method: 'POST',
+                body: {
+                    username,
+                    role
+                }
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                showToast(d.error || 'Could not update role.');
+                return openAdminConsole();
+            }
+            showToast(`Updated ${username} to ${role.toUpperCase()}.`);
+            await openAdminConsole();
+        }
+        async function triggerHotBackup() {
+            const res = await apiFetch('/api/backup', {
+                method: 'POST'
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) return showToast(d.error || 'Backup failed.');
+            showToast(`SQLite Hot Backup saved: ${d.path}`);
+            await openAdminConsole();
+        }
+        async function refreshReorderBell() {
+            if (!authToken) return;
+            const res = await apiFetch('/api/reorder-alerts', {
+                cache: 'no-store'
+            });
+            if (!res.ok) return;
+            const list = await res.json();
+            const unread = list.filter(a => !a.acknowledged).length;
+            const btn = $('reorder-bell-btn');
+            if (btn) {
+                btn.innerHTML = unread > 0 ? `🔔 <span style="color:#ff8fa3;font-weight:700;">Reorder Alerts (${unread})</span>` : '🔔 Alerts (0)';
+                btn.style.borderColor = unread > 0 ? '#dc2626' : '#f59e0b';
+            }
+            const box = $('reorder-alerts-list');
+            if (box) {
+                box.innerHTML = list.length ? list.map(a => `
           <div style="padding:10px 12px;border-bottom:1px solid #232734;background:${a.acknowledged ? 'transparent' : 'rgba(220,38,38,0.12)'};">
             <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#9ca3af;">
               <span>${a.acknowledged ? '✓ Acknowledged' : '🔴 ACTION NEEDED'}</span>
               <span>${escHtml(a.created_at)}</span>
             </div>
             <div style="font-size:13px;color:#f3f4f6;margin-top:3px;">${escHtml(a.message)}</div>
-          </div>`).join('') :
-            '<div style="padding:14px;color:#888;font-size:13px;">No low-stock or roll reorder alerts logged.</div>';
-    }
-}
-
-async function toggleReorderAlerts() {
-    const m = $('reorder-alerts-modal');
-    if (!m) return;
-    m.classList.remove('hidden');
-    await refreshReorderBell();
-}
-
-async function ackReorderAlerts() {
-    await apiFetch('/api/reorder-alerts/ack', {
-        method: 'POST'
-    });
-    await refreshReorderBell();
-    showToast('All reorder alerts marked as read.');
-}
-
-window.bootWorkshop = async function() {
-    $('view-hub')?.classList.remove('hidden');
-    connectSse();
-    await pullTableState();
-    await renderChat();
-    await nav('hub');
-};
-window.bootWorkshop();
+          </div>`).join('') : '<div style="padding:14px;color:#888;font-size:13px;">No low-stock or roll reorder alerts logged.</div>';
+            }
+        }
+        async function toggleReorderAlerts() {
+            const m = $('reorder-alerts-modal');
+            if (!m) return;
+            m.classList.remove('hidden');
+            await refreshReorderBell();
+        }
+        async function ackReorderAlerts() {
+            await apiFetch('/api/reorder-alerts/ack', {
+                method: 'POST'
+            });
+            await refreshReorderBell();
+            showToast('All reorder alerts marked as read.');
+        }
+        window.bootWorkshop = async function() {
+            $('view-hub')?.classList.remove('hidden');
+            connectSse();
+            await pullTableState();
+            await renderChat();
+            await nav('hub');
+        };
+        window.bootWorkshop();
