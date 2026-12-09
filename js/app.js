@@ -88,33 +88,20 @@ function selectChatPeer(peer) {
 }
 async function renderChat(markRead = false) {
     if (!authToken) return;
-    const res = await apiFetch('/api/chat', {
+    const res = await apiFetch(`/ui/chat?peer=${encodeURIComponent(activeChatPeer)}`, {
         cache: 'no-store'
     });
     if (!res.ok) return;
-    const {
-        me = '', users = [], messages = []
-    } = await res.json();
-    const unread = messages.filter(m => !m.readByMe && m.username !== me).length;
-    if ($('chat-fab-lbl')) $('chat-fab-lbl').innerHTML = unread > 0 ? `Shop Chat <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#e5c07b;margin-left:4px;"></span> (${unread})` : 'Shop Chat';
-    const roster = $('chat-roster'),
-        feed = $('chat-feed');
-    if (!roster || !feed) return;
-    const allUnread = messages.some(m => m.recipient === 'ALL' && !m.readByMe && m.username !== me);
-    roster.innerHTML = `<button class="${activeChatPeer === 'ALL' ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('ALL')">Shop Floor ${allUnread ? '<span style="color:#e5c07b;">●</span>' : ''}</button>` + users.filter(u => u.username !== me).map(u => {
-        const dot = `<span style="color:${u.online ? '#4ade80' : '#6b7280'};">●</span>`;
-        const uDot = messages.some(m => m.recipient === me && m.username === u.username && !m.readByMe) ? ' <span style="color:#e5c07b;">●</span>' : '';
-        return `<button class="${activeChatPeer === u.username ? 'btn-primary' : 'btn'}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('${escHtml(u.username)}')">${dot} ${escHtml(u.username)}${uDot}</button>`;
-    }).join('');
-    if ($('chat-thread-title')) $('chat-thread-title').textContent = activeChatPeer === 'ALL' ? '💬 Shop Floor (All)' : `💬 Direct: ${activeChatPeer}`;
-    const thread = messages.filter(m => activeChatPeer === 'ALL' ? m.recipient === 'ALL' : (m.recipient !== 'ALL' && ((m.username === me && m.recipient === activeChatPeer) || (m.username === activeChatPeer && m.recipient === me))));
-    feed.innerHTML = thread.length ? thread.map(m => {
-        const mine = m.username === me;
-        const rcpt = mine ? ` <span style="font-size:10px;color:${m.seen ? '#4ade80' : '#888'};">${m.seen ? '✓✓' : '✓'}</span>` : '';
-        return `<div style="font-size:13px;text-align:${mine ? 'right' : 'left'};"><div><strong style="color:${mine ? 'var(--gold)' : 'var(--green)'};">${escHtml(m.username)}</strong> <span style="color:#777;font-size:10px;">${escHtml(m.created_at)}</span>${rcpt}</div><div style="display:inline-block;background:${mine ? '#3a1d28' : '#232733'};padding:5px 9px;border-radius:8px;margin-top:2px;max-width:85%;text-align:left;word-break:break-word;">${escHtml(m.message)}</div></div>`;
-    }).join('') : '<span style="color:#777;font-size:12px;">No messages yet.</span>';
-    feed.scrollTop = feed.scrollHeight;
-    if (chatOpen && (markRead || thread.some(m => !m.readByMe && m.username !== me))) {
+    const d = await res.json();
+    if ($('chat-fab-lbl')) $('chat-fab-lbl').innerHTML = d.fab || 'Shop Chat';
+    if ($('chat-roster')) $('chat-roster').innerHTML = d.roster || '';
+    if ($('chat-thread-title')) $('chat-thread-title').textContent = d.title || '💬 Shop Floor (All)';
+    const feed = $('chat-feed');
+    if (feed) {
+        feed.innerHTML = d.feed || '';
+        feed.scrollTop = feed.scrollHeight;
+    }
+    if (chatOpen && markRead) {
         await apiFetch('/api/chat/read', {
             method: 'POST',
             body: 'peer=' + encodeURIComponent(activeChatPeer)
@@ -141,23 +128,15 @@ async function sendChat() {
     }
     await renderChat(true);
 }
-
-function renderJobs() {
-    const q = ($('job-search')?.value || '').trim().toLowerCase(),
-        box = $('jobs-list');
+async function renderJobs() {
+    const box = $('jobs-list');
     if (!box) return;
-    box.innerHTML = '';
-    allJobs.filter(j => {
-        const matchTab = jobTab === 'active' ? isOpenStatus(j.status) : !isOpenStatus(j.status);
-        return matchTab && (!q || j.job_name.toLowerCase().includes(q) || j.job_number.toLowerCase().includes(q));
-    }).forEach(j => {
-        const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-        box.appendChild(el('div', {
-            className: 'card',
-            style: `cursor:pointer;border-color:${selectedJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
-            onclick: () => loadJobDetail(j.id)
-        }, `<strong>${escHtml(j.job_name)} <span style="color:var(--gold)">#${escHtml(j.job_number)}</span></strong>${reworkBadge}<div style="font-size:12px;color:#aaa;">Install: ${escHtml(j.installation_date || 'N/A')}</div>`));
+    const q = ($('job-search')?.value || '').trim();
+    const sel = selectedJob?.id ? `&selectedId=${selectedJob.id}` : '';
+    const res = await apiFetch(`/ui/jobs?tab=${encodeURIComponent(jobTab)}&q=${encodeURIComponent(q)}${sel}`, {
+        cache: 'no-store'
     });
+    if (res.ok) box.innerHTML = await res.text();
 }
 async function loadJobDetail(id) {
     const [res, htmlRes] = await Promise.all([
@@ -211,84 +190,6 @@ async function saveNote(id) {
         }
     });
     loadJobDetail(id);
-}
-async function checkMlPieceRisk(r) {
-    const w = parseFloat(r.querySelector('.rw')?.value) || 0;
-    const h = parseFloat(r.querySelector('.rh')?.value) || 0;
-    const qty = parseInt(r.querySelector('.rq')?.value, 10) || 1;
-    const color = r.querySelector('.rc')?.value || 'White';
-    const hamper = !!r.querySelector('.r-hamp')?.checked;
-    const drawer = !!r.querySelector('.r-draw')?.checked;
-    const slab = !!r.querySelector('.r-slab')?.checked;
-    const grain = !!r.querySelector('.r-grain')?.checked;
-    const ptype = hamper ? 'Hamper' : drawer ? 'Drawer' : 'Door';
-    const readyDate = $('m-ready')?.value || '';
-    const instDate = $('m-inst')?.value || '';
-    let jobTotalPcs = 0;
-    let jobTotalSqft = 0;
-    document.querySelectorAll('#m-rows .m-row').forEach(row => {
-        const rw = parseFloat(row.querySelector('.rw')?.value) || 0;
-        const rh = parseFloat(row.querySelector('.rh')?.value) || 0;
-        const rq = parseInt(row.querySelector('.rq')?.value, 10) || 1;
-        jobTotalPcs += rq;
-        jobTotalSqft += ((rw * rh) / 144.0) * rq;
-    });
-    let badge = r.querySelector('.ml-risk-badge');
-    if (!badge) {
-        badge = el('span', {
-            className: 'ml-risk-badge',
-            style: 'font-size:11px;font-weight:700;padding:2px 7px;border-radius:4px;margin-left:4px;'
-        });
-        r.appendChild(badge);
-    }
-    if (w <= 0 || h <= 0) {
-        badge.textContent = '';
-        return;
-    }
-    const res = await apiFetch('/api/ml/predict', {
-        method: 'POST',
-        body: {
-            width: w,
-            height: h,
-            quantity: qty,
-            color,
-            part_type: ptype,
-            wood_grain: grain,
-            is_slab: slab,
-            is_hamper: hamper,
-            thermofoil_ready_date: readyDate,
-            installation_date: instDate,
-            job_total_pcs: jobTotalPcs,
-            job_total_sqft: jobTotalSqft
-        }
-    });
-    if (!res.ok) return;
-    const d = await res.json();
-    if (d.risk_pct === undefined || !d.risk_level) return;
-    const col = d.risk_level === 'HIGH' ? '#ff8fa3' : d.risk_level === 'MEDIUM' ? '#fcd34d' : '#4ade80';
-    badge.style.color = col;
-    badge.style.border = `1px solid ${col}`;
-    badge.textContent = `Risk: ${d.risk_pct}% (${d.risk_level})`;
-    const rowsBox = $('m-rows');
-    if (rowsBox && rowsBox.parentElement) {
-        let warnBox = $('ml-schedule-warn');
-        if (!warnBox) {
-            warnBox = el('div', {
-                id: 'ml-schedule-warn',
-                style: 'margin:8px 0;padding:8px 12px;border-radius:6px;font-size:12.5px;display:none;'
-            });
-            rowsBox.parentElement.insertBefore(warnBox, rowsBox);
-        }
-        if (Array.isArray(d.warnings) && d.warnings.length > 0) {
-            warnBox.style.display = 'block';
-            warnBox.style.background = 'rgba(245, 158, 11, 0.14)';
-            warnBox.style.border = '1px solid #f59e0b';
-            warnBox.style.color = '#fcd34d';
-            warnBox.innerHTML = d.warnings.map(msg => `⚠️ <strong>Schedule / Batch Warning:</strong> ${escHtml(msg)}`).join('<br>');
-        } else {
-            warnBox.style.display = 'none';
-        }
-    }
 }
 async function triggerMlRetrain() {
     showToast('Training ML model on latest shop history...');
@@ -565,65 +466,35 @@ async function loadTemplates() {
     await pullTableState();
 }
 const selectedTplJobs = new Set();
-
-function renderTplJobs() {
+async function toggleAllTplJobs(selectAll) {
+    selectedTplJobs.clear();
+    if (selectAll) allJobs.filter(j => isOpenStatus(j.status)).forEach(j => selectedTplJobs.add(j.id));
+    await renderTplJobs();
+    renderTplPieces();
+}
+async function focusTplJob(id) {
+    const j = allJobs.find(x => x.id === id);
+    if (!j) return;
+    tplJob = j;
+    selectedTplJobs.add(id);
+    await renderTplJobs();
+    await reloadTplJobPieces(id);
+}
+async function toggleTplJobCheck(id, checked) {
+    if (checked) selectedTplJobs.add(id);
+    else selectedTplJobs.delete(id);
+    await renderTplJobs();
+    renderTplPieces();
+}
+async function renderTplJobs() {
     const box = $('tpl-jobs');
     if (!box) return;
-    box.innerHTML = '';
-    const openJobs = allJobs.filter(j => isOpenStatus(j.status));
-    if (openJobs.length) {
-        const bar = el('div', {
-            style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;font-size:11.5px;'
-        });
-        const allChecked = openJobs.every(j => selectedTplJobs.has(j.id));
-        bar.appendChild(el('button', {
-            className: 'btn',
-            style: 'padding:3px 8px;font-size:11px;',
-            onclick: () => {
-                if (allChecked) selectedTplJobs.clear();
-                else openJobs.forEach(j => selectedTplJobs.add(j.id));
-                renderTplJobs();
-                renderTplPieces();
-            }
-        }, allChecked ? 'Deselect All' : `Select All (${openJobs.length})`));
-        bar.appendChild(el('span', {
-            style: 'color:var(--gold);'
-        }, `${selectedTplJobs.size} selected`));
-        box.appendChild(bar);
-    }
-    openJobs.forEach(j => {
-        const isChecked = selectedTplJobs.has(j.id);
-        const isFocused = tplJob?.id === j.id;
-        const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-        const card = el('div', {
-            className: 'card',
-            style: `cursor:pointer;display:flex;align-items:flex-start;gap:8px;border-color:${isFocused ? 'var(--gold)' : isChecked ? '#7dd3fc' : '#2b303c'}`,
-            onclick: async () => {
-                tplJob = j;
-                selectedTplJobs.add(j.id);
-                renderTplJobs();
-                await reloadTplJobPieces(j.id);
-            }
-        });
-        const cb = el('input', {
-            type: 'checkbox',
-            style: 'margin-top:3px;cursor:pointer;accent-color:var(--gold);'
-        });
-        cb.checked = isChecked;
-        cb.onclick = ev => {
-            ev.stopPropagation();
-            if (cb.checked) selectedTplJobs.add(j.id);
-            else selectedTplJobs.delete(j.id);
-            renderTplJobs();
-            renderTplPieces();
-        };
-        const info = el('div', {
-            style: 'flex:1;'
-        }, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`);
-        card.appendChild(cb);
-        card.appendChild(info);
-        box.appendChild(card);
+    const sel = Array.from(selectedTplJobs).join(',');
+    const foc = tplJob?.id ? `&focusedId=${tplJob.id}` : '';
+    const res = await apiFetch(`/ui/tpl-jobs?selected=${encodeURIComponent(sel)}${foc}`, {
+        cache: 'no-store'
     });
+    if (res.ok) box.innerHTML = await res.text();
 }
 async function reloadTplJobPieces(jobId) {
     const res = await apiFetch(`/api/jobs/${jobId}/support-pieces`, {
@@ -1221,25 +1092,25 @@ function exportSupportCsv() {
     });
     a.click();
 }
-
-function renderHingeJobs() {
+let selectedDrillIdx = 0;
+async function selectHingeJob(id, jobNumber) {
+    hingeJob = {
+        id,
+        job_number: jobNumber
+    };
+    selectedDrillIdx = 0;
+    await renderHingeJobs();
+    await renderHingeCalc();
+}
+async function renderHingeJobs() {
     const box = $('hinge-jobs');
     if (!box) return;
-    box.innerHTML = '';
-    allJobs.filter(j => isOpenStatus(j.status)).forEach(j => {
-        const reworkBadge = j.status === 'rework_required' ? ' <span style="color:#ff8fa3;font-size:11px;">[REWORK]</span>' : '';
-        box.appendChild(el('div', {
-            className: 'card',
-            style: `cursor:pointer;border-color:${hingeJob?.id === j.id ? 'var(--gold)' : '#2b303c'}`,
-            onclick: async () => {
-                hingeJob = j;
-                renderHingeJobs();
-                await renderHingeCalc();
-            }
-        }, `<strong>${escHtml(j.job_name)}</strong>${reworkBadge}<br><small style="color:var(--gold)">#${escHtml(j.job_number)}</small>`));
+    const sel = hingeJob?.id ? `?selectedId=${hingeJob.id}` : '';
+    const res = await apiFetch('/ui/hinge' + sel, {
+        cache: 'no-store'
     });
+    if (res.ok) box.innerHTML = await res.text();
 }
-let selectedDrillIdx = 0;
 async function renderHingeCalc() {
     const pane = $('hinge-detail');
     if (!pane) return;
@@ -1247,80 +1118,10 @@ async function renderHingeCalc() {
         pane.innerHTML = '<span style="color:#aaa;">Select an active job on the left.</span>';
         return;
     }
-    const drills = await (await apiFetch(`/api/jobs/${hingeJob.id}/drills?mm=${handleMM}`)).json();
-    if (selectedDrillIdx >= drills.length) selectedDrillIdx = 0;
-    const presets = new Array(96, 128, 160, 192, 224, 256).map(mm => `<button class="${!isCustomMM && handleMM === mm ? 'btn-primary' : 'btn'}" onclick="isCustomMM=false;handleMM=${mm};renderHingeCalc();">${mm}mm</button>`).join('');
-    const rows = drills.map((r, i) => {
-        const active = i === selectedDrillIdx;
-        const bg = active ? 'background:rgba(229,192,123,0.14);' : '';
-        if (!r.fits) {
-            return `<tr style="cursor:pointer;${bg}" onclick="selectedDrillIdx=${i};renderHingeCalc();"><td>${r.width}" × ${r.height}"</td><td>${r.quantity}</td><td colspan="4" style="color:#ff8fa3;">Handle wider than drawer</td></tr>`;
-        }
-        return `<tr style="cursor:pointer;border-bottom:1px solid #262a35;${bg}" onclick="selectedDrillIdx=${i};renderHingeCalc();">
-      <td style="padding:6px 4px;"><strong>${r.width}" × ${r.height}"</strong></td>
-      <td>${r.quantity}</td>
-      <td>${escHtml(r.edge_offset_x)}</td>
-      <td>${escHtml(r.center_y)}</td>
-      <td style="color:var(--green);">${escHtml(r.hole_1)}</td>
-      <td style="color:var(--green);">${escHtml(r.hole_2)}</td>
-    </tr>`;
-    }).join('');
-    let svgHtml = '';
-    const sel = drills[selectedDrillIdx];
-    if (sel) {
-        const L = sel.width,
-            H = sel.height,
-            sp = handleMM / 25.4;
-        const ox = Math.max(0, (L - sp) / 2);
-        const svgW = 540,
-            svgH = 240,
-            pad = 42;
-        const scale = Math.min((svgW - pad * 2) / L, (svgH - pad * 2) / H);
-        const dw = L * scale,
-            dh = H * scale;
-        const x0 = (svgW - dw) / 2,
-            y0 = (svgH - dh) / 2;
-        const h1x = x0 + ox * scale,
-            h2x = x0 + (L - ox) * scale,
-            hy = y0 + dh / 2;
-        svgHtml = `
-      <div class="card" style="margin-top:14px;background:#12151d;border-color:var(--gold);">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <strong style="color:var(--gold);">Drawer Front Drill Blueprint — ${L}" × ${H}" (${handleMM}mm Pull)</strong>
-          <span style="font-size:12px;color:#aaa;">Click any row above to preview</span>
-        </div>
-        <svg viewBox="0 0 ${svgW} ${svgH}" style="width:100%;max-width:560px;height:auto;display:block;margin:0 auto;">
-          <rect x="${x0}" y="${y0}" width="${dw}" height="${dh}" fill="#2b1920" stroke="#e5c07b" stroke-width="2" rx="3" />
-          <line x1="${x0}" y1="${hy}" x2="${x0 + dw}" y2="${hy}" stroke="rgba(255,255,255,0.22)" stroke-dasharray="4 4" />
-          ${sel.fits ? `
-            <line x1="${h1x}" y1="${hy}" x2="${h2x}" y2="${hy}" stroke="#4ade80" stroke-width="3" />
-            <line x1="${x0}" y1="${hy}" x2="${h1x}" y2="${hy}" stroke="#e5c07b" stroke-width="2" />
-            <text x="${(x0 + h1x) / 2}" y="${hy - 8}" fill="#e5c07b" font-size="11" text-anchor="middle">${escHtml(sel.edge_offset_x)}</text>
-            <line x1="${h2x}" y1="${hy}" x2="${x0 + dw}" y2="${hy}" stroke="#e5c07b" stroke-width="2" />
-            <text x="${(h2x + x0 + dw) / 2}" y="${hy - 8}" fill="#e5c07b" font-size="11" text-anchor="middle">${escHtml(sel.edge_offset_x)}</text>
-            <circle cx="${h1x}" cy="${hy}" r="5.5" fill="#4ade80" stroke="#111" stroke-width="1.5" />
-            <circle cx="${h2x}" cy="${hy}" r="5.5" fill="#4ade80" stroke="#111" stroke-width="1.5" />
-            <text x="${svgW / 2}" y="${hy + 22}" fill="#4ade80" font-size="11" text-anchor="middle">Center Y: ${escHtml(sel.center_y)} • Span: ${handleMM}mm</text>
-          ` : `<text x="${svgW / 2}" y="${hy + 4}" fill="#ff8fa3" font-size="12" text-anchor="middle">Handle (${handleMM}mm) is wider than ${L}" drawer</text>`}
-          <text x="${svgW / 2}" y="${y0 - 10}" fill="#ccc" font-size="11" text-anchor="middle">Width: ${L}"</text>
-          <text x="${x0 - 10}" y="${hy + 4}" fill="#ccc" font-size="11" text-anchor="end">${H}"</text>
-        </svg>
-      </div>`;
-    }
-    pane.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <h3 style="margin:0;color:var(--gold);">${escHtml(hingeJob.job_name)} (#${escHtml(hingeJob.job_number)})</h3>
-    </div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px;">
-      <span style="font-size:13px;color:#ccc;">Handle Center-to-Center:</span>
-      ${presets}
-      <input type="number" placeholder="Custom mm" value="${isCustomMM ? handleMM : ''}" style="width:95px;" onchange="const v=Number(this.value);if(v>0){isCustomMM=true;handleMM=v;renderHingeCalc();}">
-    </div>
-    <table style="width:100%;border-collapse:collapse;font-size:13px;">
-      <thead><tr style="border-bottom:1px solid var(--gold);text-align:left;color:var(--gold);"><th>Drawer (L × H)</th><th>Qty</th><th>Edge Offset X</th><th>Center Y</th><th>Hole 1</th><th>Hole 2</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="6" style="color:#777;padding:8px 0;">No drawer pieces in this job.</td></tr>'}</tbody>
-    </table>
-    ${svgHtml}`;
+    const res = await apiFetch(`/ui/hinge/${hingeJob.id}?mm=${handleMM}&custom=${isCustomMM ? 1 : 0}&idx=${selectedDrillIdx}`, {
+        cache: 'no-store'
+    });
+    if (res.ok) pane.innerHTML = await res.text();
 }
 
 function exportHingeCsv() {
@@ -1421,278 +1222,234 @@ function connectSse() {
     };
 }
 async function nav(v) {
-        currentView = v;
-        ['hub', 'jobs', 'templates', 'hinge', 'inventory', 'analytics'].forEach(id => {
-            const el = $('view-' + id);
-            if (el) el.classList.toggle('hidden', id !== v);
+    currentView = v;
+    ['hub', 'jobs', 'templates', 'hinge', 'inventory', 'analytics'].forEach(id => {
+        const el = $('view-' + id);
+        if (el) el.classList.toggle('hidden', id !== v);
+    });
+    if (v === 'jobs') {
+        allJobs = await (await apiFetch('/api/jobs', {
+            cache: 'no-store'
+        })).json();
+        renderJobs();
+    }
+    if (v === 'templates') return loadTemplates();
+    if (v === 'hinge') {
+        allJobs = await (await apiFetch('/api/jobs', {
+            cache: 'no-store'
+        })).json();
+        renderHingeJobs();
+    }
+    if (v === 'inventory') return renderInventory();
+    if (v === 'analytics') return loadAnalytics();
+    if (v === 'hub') {
+        const r = await apiFetch('/ui/hub', {
+            cache: 'no-store'
         });
-        if (v === 'jobs') {
-            allJobs = await (await apiFetch('/api/jobs', {
-                cache: 'no-store'
-            })).json();
-            renderJobs();
-        }
-        if (v === 'templates') return loadTemplates();
-        if (v === 'hinge') {
-            allJobs = await (await apiFetch('/api/jobs', {
-                cache: 'no-store'
-            })).json();
-            renderHingeJobs();
-        }
-        if (v === 'inventory') return renderInventory();
-        if (v === 'analytics') return loadAnalytics();
-        if (v === 'hub') {
-            const r = await apiFetch('/ui/hub', {
-                cache: 'no-store'
-            });
-            if (r.ok && $('hub-pulse')) $('hub-pulse').innerHTML = await r.text();
-        }
+        if (r.ok && $('hub-pulse')) $('hub-pulse').innerHTML = await r.text();
+    }
+}
 
-        function openIncidentForm(kind) {
-            const box = $('incident-box');
-            if (!box) return;
-            $('incident-kind').value = kind;
-            $('incident-title').textContent = kind === 'service_call' ? '🛠 Log Service Call' : '↩ Log Go Back';
-            $('incident-reason').value = '';
-            $('incident-ccc').checked = false;
-            box.classList.remove('hidden');
-            $('incident-reason').focus();
+function openIncidentForm(kind) {
+    const box = $('incident-box');
+    if (!box) return;
+    $('incident-kind').value = kind;
+    $('incident-title').textContent = kind === 'service_call' ? '🛠 Log Service Call' : '↩ Log Go Back';
+    $('incident-reason').value = '';
+    $('incident-ccc').checked = false;
+    box.classList.remove('hidden');
+    $('incident-reason').focus();
+}
+async function submitJobIncident(id) {
+    const kind = $('incident-kind').value;
+    const reason = $('incident-reason').value.trim();
+    const ccc_fault = $('incident-ccc').checked;
+    if (!reason) return showToast('Please enter a reason for the Go Back or Service Call.');
+    const res = await apiFetch(`/api/jobs/${id}/incident`, {
+        method: 'POST',
+        body: {
+            kind,
+            reason,
+            ccc_fault
         }
-        async function submitJobIncident(id) {
-            const kind = $('incident-kind').value;
-            const reason = $('incident-reason').value.trim();
-            const ccc_fault = $('incident-ccc').checked;
-            if (!reason) return showToast('Please enter a reason for the Go Back or Service Call.');
-            const res = await apiFetch(`/api/jobs/${id}/incident`, {
-                method: 'POST',
-                body: {
-                    kind,
-                    reason,
-                    ccc_fault
-                }
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) return showToast(data.error || 'Could not save record.');
-            allJobs = await (await apiFetch('/api/jobs')).json();
-            jobTab = 'active';
-            await loadJobDetail(id);
-            showToast(kind === 'service_call' ? 'Service Call logged & job reopened.' : 'Go Back logged & job reopened.');
-        }
-        async function loadAnalytics(period = currentAnalyticsPeriod) {
-            currentAnalyticsPeriod = period;
-            document.querySelectorAll('#analytics-tabs button').forEach(b => {
-                b.className = b.getAttribute('data-period') === period ? 'btn-primary' : 'btn';
-            });
-            const box = $('analytics-body');
-            if (!box) return;
-            const secs = Math.floor((Date.now() - sessionStartMs) / 1000);
-            const res = await apiFetch(`/ui/analytics?period=${encodeURIComponent(period)}&sessionSecs=${secs}`, {
-                cache: 'no-store'
-            });
-            box.innerHTML = res.ok ? await res.text() : '<span style="color:#ff8fa3;">Failed to load analytics.</span>';
-        }
-        let currentAnalyticsPeriod = 'week';
-        let sessionStartMs = Date.now();
-        setInterval(() => {
-            if (authToken && !document.hidden) {
-                apiFetch('/api/telemetry/ping', {
-                    method: 'POST'
-                }).catch(() => {});
-            }
-        }, 15000);
-        const bedTimers = new Map();
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(data.error || 'Could not save record.');
+    allJobs = await (await apiFetch('/api/jobs')).json();
+    jobTab = 'active';
+    await loadJobDetail(id);
+    showToast(kind === 'service_call' ? 'Service Call logged & job reopened.' : 'Go Back logged & job reopened.');
+}
+async function loadAnalytics(period = currentAnalyticsPeriod) {
+    currentAnalyticsPeriod = period;
+    document.querySelectorAll('#analytics-tabs button').forEach(b => {
+        b.className = b.getAttribute('data-period') === period ? 'btn-primary' : 'btn';
+    });
+    const box = $('analytics-body');
+    if (!box) return;
+    const secs = Math.floor((Date.now() - sessionStartMs) / 1000);
+    const res = await apiFetch(`/ui/analytics?period=${encodeURIComponent(period)}&sessionSecs=${secs}`, {
+        cache: 'no-store'
+    });
+    box.innerHTML = res.ok ? await res.text() : '<span style="color:#ff8fa3;">Failed to load analytics.</span>';
+}
+let currentAnalyticsPeriod = 'week';
+let sessionStartMs = Date.now();
+setInterval(() => {
+    if (authToken && !document.hidden) {
+        apiFetch('/api/telemetry/ping', {
+            method: 'POST'
+        }).catch(() => {});
+    }
+}, 15000);
+const bedTimers = new Map();
 
-        function playTimerChime() {
-            try {
-                const ctx = new(window.AudioContext || window.webkitAudioContext)();
-                [880, 1174.66].forEach((freq, i) => {
-                    const osc = ctx.createOscillator();
-                    const gain = ctx.createGain();
-                    osc.frequency.value = freq;
-                    gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
-                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.4);
-                    osc.connect(gain);
-                    gain.connect(ctx.destination);
-                    osc.start(ctx.currentTime + i * 0.18);
-                    osc.stop(ctx.currentTime + i * 0.18 + 0.42);
-                });
-            } catch (_) {}
-        }
+function playTimerChime() {
+    try {
+        const ctx = new(window.AudioContext || window.webkitAudioContext)();
+        [880, 1174.66].forEach((freq, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.4);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + i * 0.18);
+            osc.stop(ctx.currentTime + i * 0.18 + 0.42);
+        });
+    } catch (_) {}
+}
 
-        function startBedTimer(tableNum, mode, defaultSec, label) {
-            bedTimers.set(tableNum, {
-                mode,
-                remSec: defaultSec,
-                running: true,
-                label
-            });
-            renderTplBeds();
-        }
+function startBedTimer(tableNum, mode, defaultSec, label) {
+    bedTimers.set(tableNum, {
+        mode,
+        remSec: defaultSec,
+        running: true,
+        label
+    });
+    renderTplBeds();
+}
 
-        function stopBedTimer(tableNum) {
-            bedTimers.delete(tableNum);
-            renderTplBeds();
+function stopBedTimer(tableNum) {
+    bedTimers.delete(tableNum);
+    renderTplBeds();
+}
+setInterval(() => {
+    let dirty = false;
+    for (const [tNum, t] of bedTimers.entries()) {
+        if (!t.running) continue;
+        t.remSec = Math.max(0, t.remSec - 1);
+        dirty = true;
+        if (t.remSec === 0) {
+            t.running = false;
+            playTimerChime();
+            showToast(`⏰ Table #${tNum}: ${t.label} complete!`);
         }
-        setInterval(() => {
-            let dirty = false;
-            for (const [tNum, t] of bedTimers.entries()) {
-                if (!t.running) continue;
-                t.remSec = Math.max(0, t.remSec - 1);
-                dirty = true;
-                if (t.remSec === 0) {
-                    t.running = false;
-                    playTimerChime();
-                    showToast(`⏰ Table #${tNum}: ${t.label} complete!`);
-                }
-            }
-            if (dirty && currentView === 'templates') renderTplBeds();
-        }, 1000);
-        async function autoNestRemaining() {
-            const jobIds = selectedTplJobs.size ? [...selectedTplJobs] : (tplJob ? [tplJob.id] : []);
-            if (!jobIds.length) return showToast('Select one or more active jobs on the left first.');
-            const candidates = [];
-            for (const jid of jobIds) {
-                const jobObj = allJobs.find(j => j.id === jid);
-                if (!jobObj || !isOpenStatus(jobObj.status)) continue;
-                if (!tplPieces.has(jid)) {
-                    await reloadTplJobPieces(jid);
-                }
-                const list = tplPieces.get(jid) || [];
-                for (const p of list) {
-                    if (p.rem <= 0) continue;
-                    const v0 = p.variants?.at(0) || {
-                        w: p.sup_w,
-                        h: p.sup_h
-                    };
-                    candidates.push({
-                        jobId: jobObj.id,
-                        jobNum: jobObj.job_number,
-                        pieceId: p.id,
-                        color: p.color,
-                        w: v0.w,
-                        h: v0.h,
-                        rem: p.rem,
-                        grain: !!p.wood_grain,
-                        vgrain: !!p.vertical_grain
-                    });
-                }
-            }
-            if (!candidates.length) return showToast('No remaining pieces to auto-nest across the selected job(s).');
-            const res = await apiFetch('/api/nest/auto', {
-                method: 'POST',
-                body: {
-                    tables,
-                    lockedColor,
-                    candidates
-                }
+    }
+    if (dirty && currentView === 'templates') renderTplBeds();
+}, 1000);
+async function autoNestRemaining() {
+    const jobIds = selectedTplJobs.size ? [...selectedTplJobs] : (tplJob ? [tplJob.id] : []);
+    if (!jobIds.length) return showToast('Select one or more active jobs on the left first.');
+    const candidates = [];
+    for (const jid of jobIds) {
+        const jobObj = allJobs.find(j => j.id === jid);
+        if (!jobObj || !isOpenStatus(jobObj.status)) continue;
+        if (!tplPieces.has(jid)) {
+            await reloadTplJobPieces(jid);
+        }
+        const list = tplPieces.get(jid) || [];
+        for (const p of list) {
+            if (p.rem <= 0) continue;
+            const v0 = p.variants?.at(0) || {
+                w: p.sup_w,
+                h: p.sup_h
+            };
+            candidates.push({
+                jobId: jobObj.id,
+                jobNum: jobObj.job_number,
+                pieceId: p.id,
+                color: p.color,
+                w: v0.w,
+                h: v0.h,
+                rem: p.rem,
+                grain: !!p.wood_grain,
+                vgrain: !!p.vertical_grain
             });
-            if (!res.ok) return showToast('Auto-nest failed.');
-            const data = await res.json();
-            tables = data.tables || [];
-            lockedColor = data.lockedColor || null;
-            for (const jid of jobIds) {
-                await reloadTplJobPieces(jid);
-            }
-            renderTplBeds();
-            showToast(`Auto-nested ${data.placed_count} piece(s) from ${jobIds.length} job(s) across ${tables.length} press bed(s).`);
         }
-        async function openAdminConsole() {
-            const modal = $('admin-modal');
-            const body = $('admin-console-body');
-            if (!modal || !body) return;
-            modal.classList.remove('hidden');
-            body.innerHTML = '<div style="padding:16px;color:#aaa;">Verifying SHA-256 audit hash chain...</div>';
-            const [auditRes, usersRes] = await Promise.all([
-                apiFetch('/api/audit', {
-                    cache: 'no-store'
-                }),
-                apiFetch('/api/admin/users', {
-                    cache: 'no-store'
-                })
-            ]);
-            if (!auditRes.ok || !usersRes.ok) {
-                body.innerHTML = '<div style="padding:16px;color:#ff8fa3;">Admin access required to view the Security &amp; Audit Console.</div>';
-                return;
-            }
-            const auditData = await auditRes.json();
-            const users = await usersRes.json();
-            const v = auditData.verify || {};
-            const entries = Array.isArray(auditData.entries) ? auditData.entries : [];
-            const chainBanner = v.valid ? `<div style="padding:10px 14px;border-radius:8px;background:rgba(74,222,128,0.12);border:1px solid var(--green);color:var(--green);margin-bottom:12px;font-size:13px;">
-         ✓ <strong>SHA-256 Audit Chain Verified:</strong> ${v.total_entries} immutable entries • Head Hash: <code style="font-size:11px;color:#e5e7eb;">${escHtml(String(v.head_hash || '').slice(0, 24))}…</code>
-       </div>` : `<div style="padding:10px 14px;border-radius:8px;background:rgba(220,38,38,0.2);border:1px solid #dc2626;color:#ff8fa3;margin-bottom:12px;font-size:13px;">
-         ⚠ <strong>AUDIT CHAIN TAMPER ALERT:</strong> Verification failed at sequence #${v.broken_at_seq ?? '?'}!
-       </div>`;
-            const userRows = users.map(u => `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #232734;font-size:13px;">
-      <div><strong>${escHtml(u.username)}</strong> <span style="color:#888;font-size:11px;">(Joined ${escHtml(u.created_at)})</span></div>
-      <select onchange="setOperatorRole('${escHtml(u.username)}', this.value)" style="background:#14161c;color:#fff;border:1px solid #4a5060;border-radius:5px;padding:4px 8px;">
-        <option value="operator" ${u.role === 'operator' ? 'selected' : ''}>Operator</option>
-        <option value="lead" ${u.role === 'lead' ? 'selected' : ''}>Lead</option>
-        <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
-      </select>
-    </div>`).join('');
-            const auditRows = entries.length ? entries.map(e => `
-        <div style="padding:8px 12px;border-bottom:1px solid #202430;font-size:12px;">
-          <div style="display:flex;justify-content:space-between;color:var(--gold);">
-            <span><strong>#${e.seq} ${escHtml(e.action)}</strong> • ${escHtml(e.target)}</span>
-            <span style="color:#8b92a5;">${new Date(e.timestamp_ms).toLocaleString()} • by <strong>${escHtml(e.actor)}</strong></span>
-          </div>
-          <div style="color:#d1d5db;margin-top:2px;">${escHtml(e.details)}</div>
-          <div style="color:#6b7280;font-size:10.5px;font-family:monospace;margin-top:2px;">SHA-256: ${escHtml(e.entry_hash)}</div>
-        </div>`).join('') : '<div style="padding:12px;color:#777;font-size:12px;">No audit events recorded yet.</div>';
-            body.innerHTML = `
-    ${chainBanner}
-    <div class="card" style="padding:0;margin-bottom:12px;overflow:hidden;">
-      <div style="padding:8px 12px;background:#161922;border-bottom:1px solid #2c3140;font-size:12px;font-weight:700;color:var(--gold);text-transform:uppercase;">Operator Roles (RBAC)</div>
-      ${userRows}
-    </div>
-    <div class="card" style="padding:0;overflow:hidden;">
-      <div style="padding:8px 12px;background:#161922;border-bottom:1px solid #2c3140;font-size:12px;font-weight:700;color:#7dd3fc;text-transform:uppercase;">Recent Cryptographic Audit Log (Last 100)</div>
-      <div style="max-height:280px;overflow-y:auto;">${auditRows}</div>
-    </div>`;
+    }
+    if (!candidates.length) return showToast('No remaining pieces to auto-nest across the selected job(s).');
+    const res = await apiFetch('/api/nest/auto', {
+        method: 'POST',
+        body: {
+            tables,
+            lockedColor,
+            candidates
         }
-        async function setOperatorRole(username, role) {
-            const res = await apiFetch('/api/admin/users/role', {
-                method: 'POST',
-                body: {
-                    username,
-                    role
-                }
-            });
-            const d = await res.json().catch(() => ({}));
-            if (!res.ok) {
-                showToast(d.error || 'Could not update role.');
-                return openAdminConsole();
-            }
-            showToast(`Updated ${username} to ${role.toUpperCase()}.`);
-            await openAdminConsole();
+    });
+    if (!res.ok) return showToast('Auto-nest failed.');
+    const data = await res.json();
+    tables = data.tables || [];
+    lockedColor = data.lockedColor || null;
+    for (const jid of jobIds) {
+        await reloadTplJobPieces(jid);
+    }
+    renderTplBeds();
+    showToast(`Auto-nested ${data.placed_count} piece(s) from ${jobIds.length} job(s) across ${tables.length} press bed(s).`);
+}
+async function openAdminConsole() {
+    const modal = $('admin-modal');
+    const body = $('admin-console-body');
+    if (!modal || !body) return;
+    modal.classList.remove('hidden');
+    body.innerHTML = '<div style="padding:16px;color:#aaa;">Verifying SHA-256 audit hash chain...</div>';
+    const res = await apiFetch('/ui/admin', {
+        cache: 'no-store'
+    });
+    body.innerHTML = res.ok ? await res.text() : '<div style="padding:16px;color:#ff8fa3;">Admin access required to view the Security &amp; Audit Console.</div>';
+}
+async function setOperatorRole(username, role) {
+    const res = await apiFetch('/api/admin/users/role', {
+        method: 'POST',
+        body: {
+            username,
+            role
         }
-        async function triggerHotBackup() {
-            const res = await apiFetch('/api/backup', {
-                method: 'POST'
-            });
-            const d = await res.json().catch(() => ({}));
-            if (!res.ok) return showToast(d.error || 'Backup failed.');
-            showToast(`SQLite Hot Backup saved: ${d.path}`);
-            await openAdminConsole();
-        }
-        async function refreshReorderBell() {
-            if (!authToken) return;
-            const res = await apiFetch('/api/reorder-alerts', {
-                cache: 'no-store'
-            });
-            if (!res.ok) return;
-            const list = await res.json();
-            const unread = list.filter(a => !a.acknowledged).length;
-            const btn = $('reorder-bell-btn');
-            if (btn) {
-                btn.innerHTML = unread > 0 ? `🔔 <span style="color:#ff8fa3;font-weight:700;">Reorder Alerts (${unread})</span>` : '🔔 Alerts (0)';
-                btn.style.borderColor = unread > 0 ? '#dc2626' : '#f59e0b';
-            }
-            const box = $('reorder-alerts-list');
-            if (box) {
-                box.innerHTML = list.length ? list.map(a => `
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        showToast(d.error || 'Could not update role.');
+        return openAdminConsole();
+    }
+    showToast(`Updated ${username} to ${role.toUpperCase()}.`);
+    await openAdminConsole();
+}
+async function triggerHotBackup() {
+    const res = await apiFetch('/api/backup', {
+        method: 'POST'
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(d.error || 'Backup failed.');
+    showToast(`SQLite Hot Backup saved: ${d.path}`);
+    await openAdminConsole();
+}
+async function refreshReorderBell() {
+    if (!authToken) return;
+    const res = await apiFetch('/api/reorder-alerts', {
+        cache: 'no-store'
+    });
+    if (!res.ok) return;
+    const list = await res.json();
+    const unread = list.filter(a => !a.acknowledged).length;
+    const btn = $('reorder-bell-btn');
+    if (btn) {
+        btn.innerHTML = unread > 0 ? `🔔 <span style="color:#ff8fa3;font-weight:700;">Reorder Alerts (${unread})</span>` : '🔔 Alerts (0)';
+        btn.style.borderColor = unread > 0 ? '#dc2626' : '#f59e0b';
+    }
+    const box = $('reorder-alerts-list');
+    if (box) {
+        box.innerHTML = list.length ? list.map(a => `
           <div style="padding:10px 12px;border-bottom:1px solid #232734;background:${a.acknowledged ? 'transparent' : 'rgba(220,38,38,0.12)'};">
             <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#9ca3af;">
               <span>${a.acknowledged ? '✓ Acknowledged' : '🔴 ACTION NEEDED'}</span>
@@ -1700,26 +1457,26 @@ async function nav(v) {
             </div>
             <div style="font-size:13px;color:#f3f4f6;margin-top:3px;">${escHtml(a.message)}</div>
           </div>`).join('') : '<div style="padding:14px;color:#888;font-size:13px;">No low-stock or roll reorder alerts logged.</div>';
-            }
-        }
-        async function toggleReorderAlerts() {
-            const m = $('reorder-alerts-modal');
-            if (!m) return;
-            m.classList.remove('hidden');
-            await refreshReorderBell();
-        }
-        async function ackReorderAlerts() {
-            await apiFetch('/api/reorder-alerts/ack', {
-                method: 'POST'
-            });
-            await refreshReorderBell();
-            showToast('All reorder alerts marked as read.');
-        }
-        window.bootWorkshop = async function() {
-            $('view-hub')?.classList.remove('hidden');
-            connectSse();
-            await pullTableState();
-            await renderChat();
-            await nav('hub');
-        };
-        window.bootWorkshop();
+    }
+}
+async function toggleReorderAlerts() {
+    const m = $('reorder-alerts-modal');
+    if (!m) return;
+    m.classList.remove('hidden');
+    await refreshReorderBell();
+}
+async function ackReorderAlerts() {
+    await apiFetch('/api/reorder-alerts/ack', {
+        method: 'POST'
+    });
+    await refreshReorderBell();
+    showToast('All reorder alerts marked as read.');
+}
+window.bootWorkshop = async function() {
+    $('view-hub')?.classList.remove('hidden');
+    connectSse();
+    await pullTableState();
+    await renderChat();
+    await nav('hub');
+};
+window.bootWorkshop();
