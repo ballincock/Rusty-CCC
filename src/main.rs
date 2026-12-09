@@ -1,7 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod api_types;
 mod auth;
 mod calc;
@@ -1671,6 +1669,215 @@ async fn ui_hub(
   Html(ui_render::render_hub_pulse_html(&store)).into_response()
 }
 
+async fn ui_jobs_list(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, Html(String::new())).into_response();
+  }
+  let tab = q.get("tab").map(|s| s.as_str()).unwrap_or("active");
+  let search = q.get("q").map(|s| s.as_str()).unwrap_or("");
+  let sel_id = q.get("selectedId").and_then(|s| s.parse::<i64>().ok());
+  let store = st.store.lock().unwrap();
+  Html(ui_render::render_jobs_list_html(
+    &store.jobs,
+    tab,
+    search,
+    sel_id,
+  ))
+  .into_response()
+}
+
+async fn ui_hinge_jobs(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, Html(String::new())).into_response();
+  }
+  let sel_id = q.get("selectedId").and_then(|s| s.parse::<i64>().ok());
+  let store = st.store.lock().unwrap();
+  Html(ui_render::render_hinge_jobs_html(&store.jobs, sel_id)).into_response()
+}
+
+async fn ui_hinge_detail(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Path(id): Path<i64>,
+  Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, Html(String::new())).into_response();
+  }
+  let mm = q
+    .get("mm")
+    .and_then(|s| s.parse::<f64>().ok())
+    .unwrap_or(128.0);
+  let custom = q.get("custom").map(|s| s == "1").unwrap_or(false);
+  let idx = q
+    .get("idx")
+    .and_then(|s| s.parse::<usize>().ok())
+    .unwrap_or(0);
+
+  let store = st.store.lock().unwrap();
+  let Some(j) = store.jobs.iter().find(|x| x.id == id) else {
+    return (StatusCode::NOT_FOUND, Html("Job not found".to_string()))
+      .into_response();
+  };
+  let drills_val = serde_json::to_value(calc::compute_drawer_drills(j, mm))
+    .unwrap_or_default();
+  let drills_arr = drills_val.as_array().cloned().unwrap_or_default();
+  Html(ui_render::render_hinge_calc_html(
+    j,
+    &drills_arr,
+    mm,
+    custom,
+    idx,
+  ))
+  .into_response()
+}
+
+async fn ui_chat(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+  let Ok((_, me)) = require_user(&st, &headers, None) else {
+    return (StatusCode::UNAUTHORIZED, Json(json!({}))).into_response();
+  };
+  let active_peer = q.get("peer").map(|s| s.as_str()).unwrap_or("ALL");
+
+  let online_users: std::collections::HashSet<String> = {
+    let auth = st.auth.lock().unwrap();
+    let now = now_ms();
+    auth
+      .sessions
+      .values()
+      .filter(|s| {
+        s.expires_ms > now && now.saturating_sub(s.last_seen_ms) < 120_000
+      })
+      .map(|s| s.username.clone())
+      .collect()
+  };
+
+  let (users_val, msgs_val) = {
+    let store = st.store.lock().unwrap();
+    let users: Vec<serde_json::Value> = store
+      .users
+      .iter()
+      .map(|u| {
+        json!({
+          "username": u.username,
+          "online": online_users.contains(&u.username)
+        })
+      })
+      .collect();
+
+    let msgs: Vec<serde_json::Value> = store
+      .chat
+      .iter()
+      .map(|m| {
+        let read_by_me = m.username == me || m.seen_by.iter().any(|s| s == &me);
+        let seen = if m.recipient == "ALL" {
+          m.seen_by.iter().any(|s| s != &m.username)
+        } else {
+          m.seen_by.iter().any(|s| s == &m.recipient)
+        };
+        json!({
+          "id": m.id,
+          "username": m.username,
+          "recipient": m.recipient,
+          "message": m.message,
+          "created_at": m.created_at,
+          "readByMe": read_by_me,
+          "seen": seen
+        })
+      })
+      .collect();
+    (users, msgs)
+  };
+
+  let (fab, roster, title, feed) =
+    ui_render::render_chat_html(&me, active_peer, &users_val, &msgs_val);
+  Json(json!({ "fab": fab, "roster": roster, "title": title, "feed": feed }))
+    .into_response()
+}
+
+async fn ui_tpl_jobs(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, Html(String::new())).into_response();
+  }
+  let focused_id = q.get("focusedId").and_then(|s| s.parse::<i64>().ok());
+  let selected_ids: std::collections::HashSet<i64> = q
+    .get("selected")
+    .map(|s| {
+      s.split(',')
+        .filter_map(|p| p.trim().parse::<i64>().ok())
+        .collect()
+    })
+    .unwrap_or_default();
+  let store = st.store.lock().unwrap();
+  Html(ui_render::render_tpl_jobs_html(
+    &store.jobs,
+    &selected_ids,
+    focused_id,
+  ))
+  .into_response()
+}
+
+async fn ui_admin(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> impl IntoResponse {
+  let Ok((_, actor)) = require_user(&st, &headers, None) else {
+    return (StatusCode::UNAUTHORIZED, Html("Unauthorized".to_string()))
+      .into_response();
+  };
+  let users = {
+    let store = st.store.lock().unwrap();
+    if security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::ManageUsers,
+    )
+    .is_err()
+    {
+      return (
+        StatusCode::FORBIDDEN,
+        Html(r##"<div style="padding:16px;color:#ff8fa3;">Admin access required to view the Security &amp; Audit Console.</div>"##.to_string()),
+      )
+        .into_response();
+    }
+    store.users.clone()
+  };
+
+  let entries_val = serde_json::to_value(security::audit::list_recent_audit(
+    db::SQLITE_DB_FILE,
+    100,
+  ))
+  .unwrap_or_default();
+  let verify_val = serde_json::to_value(security::audit::verify_audit_chain(
+    db::SQLITE_DB_FILE,
+  ))
+  .unwrap_or_default();
+  let empty = Vec::new();
+  let entries_arr = entries_val.as_array().unwrap_or(&empty);
+
+  Html(ui_render::render_admin_html(
+    &users,
+    &verify_val,
+    entries_arr,
+  ))
+  .into_response()
+}
+
 #[derive(serde::Deserialize)]
 struct SetUserRoleRequest {
   username: String,
@@ -2074,8 +2281,10 @@ async fn run_axum_server() {
     .route("/api/auth/logout", post(api_logout))
     .route("/api/auth/sessions", get(api_sessions))
     .route("/api/auth/revoke", post(api_revoke))
+    
     .route("/api/events", get(api_sse))
     .route("/api/alerts", post(api_alerts))
+    
     .route("/api/jobs", get(api_jobs_list).post(api_job_create))
     .route(
       "/api/jobs/:id",
@@ -2089,31 +2298,45 @@ async fn run_axum_server() {
     .route("/api/jobs/:id/notes", post(api_job_notes))
     .route("/api/jobs/:id/runs", post(api_job_runs))
     .route("/api/jobs/:id/incident", post(api_job_incident))
+    
     .route("/api/inventory", get(api_inv_list).post(api_inv_create))
     .route("/api/inventory/:id/adjust", post(api_inv_adjust))
     .route("/api/inventory/:id", delete(api_inv_delete))
-    .route("/api/table-state", get(api_table_get).post(api_table_post))
-    .route("/api/export/jobs.csv", get(api_export_jobs))
+    
     .route("/api/export/inventory.csv", get(api_export_inventory))
     .route("/api/export/hinge/:id.csv", get(api_export_hinge))
+    .route("/api/export/jobs.csv", get(api_export_jobs))
+    
+    .route("/api/table-state", get(api_table_get).post(api_table_post))
+
     .route("/api/chat", get(api_chat_get).post(api_chat_post))
     .route("/api/chat/read", post(api_chat_read))
     .route("/api/analytics", get(api_analytics))
     .route("/api/telemetry/ping", post(api_telemetry_ping))
     .route("/api/audit", get(api_audit_list))
     .route("/api/nest/auto", post(api_auto_nest))
+    
     .route("/api/backup", post(api_backup_now))
     .route("/api/admin/users", get(api_users_list))
     .route("/api/admin/users/role", post(api_user_set_role))
+    
     .route("/api/reorder-alerts", get(api_reorder_alerts_list))
     .route("/api/reorder-alerts/ack", post(api_reorder_alerts_ack))
+    
     .route("/api/ml/predict", post(api_ml_predict))
     .route("/api/ml/retrain", post(api_ml_retrain))
     .route("/api/ml/forecast", get(api_ml_forecast))
+    
     .route("/ui/jobs/:id", get(ui_job_detail))
     .route("/ui/analytics", get(ui_analytics))
     .route("/ui/inventory", get(ui_inventory))
     .route("/ui/hub", get(ui_hub))
+    .route("/ui/jobs", get(ui_jobs_list))
+    .route("/ui/hinge", get(ui_hinge_jobs))
+    .route("/ui/hinge/:id", get(ui_hinge_detail))
+    .route("/ui/chat", get(ui_chat))
+    .route("/ui/tpl-jobs", get(ui_tpl_jobs))
+    .route("/ui/admin", get(ui_admin))
     .layer(axum::middleware::from_fn(security_headers_mw))
     .with_state(state);
   if let Ok(listener) = tokio::net::TcpListener::bind("0.0.0.0:3000").await {
