@@ -154,7 +154,6 @@ pub struct NoteCreateRequest {
 pub struct TableRunRequest {
   #[serde(default)]
   pub tables: i64,
-  /// Map of piece_id -> completed count recorded in this run
   pub piece_runs: HashMap<i64, i64>,
 }
 
