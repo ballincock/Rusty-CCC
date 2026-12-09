@@ -856,7 +856,6 @@ function renderTplBeds() {
             const pieceEl = el('div', {
                 style: `position:absolute;left:${p.x * SCALE}px;top:${p.y * SCALE}px;width:${p.w * SCALE}px;height:${p.h * SCALE}px;` + `background:rgba(24,28,38,0.92);border:1.5px solid var(--gold);color:#fff;font-size:11px;` + `cursor:grab;user-select:none;box-sizing:border-box;`
             });
-            // Floating hover tooltip box showing exact M & F piece breakdown
             const hoverTip = el('div', {
                 style: 'display:none;position:absolute;left:0;bottom:calc(100% + 6px);z-index:50;min-width:220px;' + 'background:#0f1219;border:1px solid var(--gold);border-radius:6px;padding:7px 10px;' + 'box-shadow:0 6px 18px rgba(0,0,0,0.75);pointer-events:none;font-size:11.5px;line-height:1.45;color:#f3f4f6;'
             }, `
@@ -887,31 +886,26 @@ function renderTplBeds() {
                     const rh = isRot ? bw : bh;
                     const fVertical = isRot ? !activeVar.fAlongH : activeVar.fAlongH;
                     const mCut = Math.max(0.5, b.maleNom - 5.5);
-                    // Sub-box outline
                     mfLayer.appendChild(el('div', {
                         style: `position:absolute;left:${rx * SCALE}px;top:${ry * SCALE}px;width:${rw * SCALE}px;height:${rh * SCALE}px;` + `border:1px solid rgba(255,255,255,0.18);box-sizing:border-box;`
                     }));
                     if (fVertical) {
-                        // Left & Right Female Rails (Blue, full height rh)
                         [rx, rx + rw - 2.75].forEach(fx => {
                             mfLayer.appendChild(el('div', {
                                 style: `position:absolute;left:${fx * SCALE}px;top:${ry * SCALE}px;width:${railPx}px;height:${rh * SCALE}px;` + `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;writing-mode:vertical-rl;`
                             }, rh * SCALE >= 36 ? `F${b.femaleLen}` : ''));
                         });
-                        // Top & Bottom Male Rails (Amber, between Female rails: width rw - 5.5)
                         [ry, ry + rh - 2.75].forEach(my => {
                             mfLayer.appendChild(el('div', {
                                 style: `position:absolute;left:${(rx + 2.75) * SCALE}px;top:${my * SCALE}px;width:${Math.max(0, rw - 5.5) * SCALE}px;height:${railPx}px;` + `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;`
                             }, (rw - 5.5) * SCALE >= 30 ? `M${b.maleNom} (${mCut})` : ''));
                         });
                     } else {
-                        // Top & Bottom Female Rails (Blue, full width rw)
                         [ry, ry + rh - 2.75].forEach(fy => {
                             mfLayer.appendChild(el('div', {
                                 style: `position:absolute;left:${rx * SCALE}px;top:${fy * SCALE}px;width:${rw * SCALE}px;height:${railPx}px;` + `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;`
                             }, rw * SCALE >= 36 ? `F${b.femaleLen}` : ''));
                         });
-                        // Left & Right Male Rails (Amber, between Female rails: height rh - 5.5)
                         [rx, rx + rw - 2.75].forEach(mx => {
                             mfLayer.appendChild(el('div', {
                                 style: `position:absolute;left:${mx * SCALE}px;top:${(ry + 2.75) * SCALE}px;width:${railPx}px;height:${Math.max(0, rh - 5.5) * SCALE}px;` + `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;writing-mode:vertical-rl;`
