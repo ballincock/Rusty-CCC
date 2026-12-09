@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod api_types;
 mod auth;
 mod calc;
 mod db;
 mod security;
+mod ui_render;
 use api_types::*;
 
 use auth::{
@@ -16,7 +19,7 @@ use axum::{
   http::{header, HeaderMap, StatusCode},
   response::{
     sse::{Event, KeepAlive, Sse},
-    IntoResponse, Json, Response,
+    Html, IntoResponse, Json, Response,
   },
   routing::{delete, get, post},
   Form, Router,
@@ -471,6 +474,56 @@ async fn api_job_detail(
           "margin_pct": margin_pct
       }
   })))
+}
+
+async fn ui_job_detail(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Path(id): Path<i64>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, Html("Unauthorized".to_string()))
+      .into_response();
+  }
+  let store = st.store.lock().unwrap();
+  let Some(j) = store.jobs.iter().find(|x| x.id == id) else {
+    return (StatusCode::NOT_FOUND, Html("Job not found".to_string()))
+      .into_response();
+  };
+
+  let est = calc::estimate_job_material_cost(j, &store.inventory);
+  let mut tables_pressed: i64 = 0;
+  let mut sq_ft_pressed: f64 = 0.0;
+  let mut material_cost: f64 = 0.0;
+  for l in &store.run_logs {
+    if l.job_id == id {
+      tables_pressed += l.tables_count;
+      sq_ft_pressed += l.sq_ft;
+      material_cost += l.material_cost;
+    }
+  }
+  let net_profit = if j.quote_price > 0.0 {
+    j.quote_price - material_cost
+  } else {
+    0.0
+  };
+  let margin_pct = if j.quote_price > 0.0 {
+    ((net_profit / j.quote_price) * 1000.0).round() / 10.0
+  } else {
+    0.0
+  };
+
+  let cs = ui_render::JobCostView {
+    est_total_cost: est.est_total_cost,
+    est_mdf_sheets: est.est_mdf_sheets,
+    est_thermofoil_yards: est.est_thermofoil_yards,
+    material_cost: (material_cost * 100.0).round() / 100.0,
+    tables_pressed,
+    sq_ft_pressed: (sq_ft_pressed * 100.0).round() / 100.0,
+    net_profit: (net_profit * 100.0).round() / 100.0,
+    margin_pct,
+  };
+  Html(ui_render::render_job_detail_html(j, &cs)).into_response()
 }
 
 async fn api_job_support_pieces(
@@ -1534,6 +1587,90 @@ async fn api_analytics(
   .into_response()
 }
 
+async fn ui_analytics(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, Html("Unauthorized".to_string()))
+      .into_response();
+  }
+  let period = q.get("period").map(|s| s.as_str()).unwrap_or("week");
+  let session_secs = q
+    .get("sessionSecs")
+    .and_then(|s| s.parse::<u64>().ok())
+    .unwrap_or(0);
+
+  let (report_val, telem_val) = {
+    let store = st.store.lock().unwrap();
+    let report = calc::compute_analytics(&store, period, now_ms());
+    let active_sessions = st.auth.lock().unwrap().sessions.len();
+    let active_jobs = store.jobs.iter().filter(|j| j.status.is_open()).count();
+    let completed_jobs =
+      store.jobs.iter().filter(|j| !j.status.is_open()).count();
+    (
+      serde_json::to_value(report).unwrap_or_default(),
+      json!({
+        "visits": st.total_visits.load(Ordering::Relaxed),
+        "active_secs": st.total_active_secs.load(Ordering::Relaxed),
+        "active_sessions": active_sessions,
+        "active_jobs": active_jobs,
+        "completed_jobs": completed_jobs
+      }),
+    )
+  };
+
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(2))
+    .build()
+    .unwrap();
+  let fc_url = format!("http://{}:{}/forecast", "127.0.0.1", 5001);
+  let fc_val = match client.get(&fc_url).send().await {
+    Ok(r) => r.json::<serde_json::Value>().await.ok(),
+    Err(_) => None,
+  };
+
+  Html(ui_render::render_analytics_html(
+    &report_val,
+    &telem_val,
+    fc_val.as_ref(),
+    session_secs,
+  ))
+  .into_response()
+}
+
+async fn ui_inventory(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, Html("Unauthorized".to_string()))
+      .into_response();
+  }
+  let search = q.get("q").map(|s| s.as_str()).unwrap_or("");
+  let cat = q.get("cat").map(|s| s.as_str()).unwrap_or("All");
+  let store = st.store.lock().unwrap();
+  Html(ui_render::render_inventory_html(
+    &store.inventory,
+    search,
+    cat,
+  ))
+  .into_response()
+}
+
+async fn ui_hub(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, Html(String::new())).into_response();
+  }
+  let store = st.store.lock().unwrap();
+  Html(ui_render::render_hub_pulse_html(&store)).into_response()
+}
+
 #[derive(serde::Deserialize)]
 struct SetUserRoleRequest {
   username: String,
@@ -1973,6 +2110,10 @@ async fn run_axum_server() {
     .route("/api/ml/predict", post(api_ml_predict))
     .route("/api/ml/retrain", post(api_ml_retrain))
     .route("/api/ml/forecast", get(api_ml_forecast))
+    .route("/ui/jobs/:id", get(ui_job_detail))
+    .route("/ui/analytics", get(ui_analytics))
+    .route("/ui/inventory", get(ui_inventory))
+    .route("/ui/hub", get(ui_hub))
     .layer(axum::middleware::from_fn(security_headers_mw))
     .with_state(state);
   if let Ok(listener) = tokio::net::TcpListener::bind("0.0.0.0:3000").await {
