@@ -1,17 +1,16 @@
-import os, sys, json, time, sqlite3, subprocess, joblib
+import os, sys, json, time, sqlite3, subprocess, joblib, hmac
 from datetime import datetime
 import pandas as pd
 from pydantic import BaseModel
-import hmac
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fpdf import FPDF
 
+app = FastAPI(title="Thermo ML Sidecar")
+INTERNAL_TOKEN = os.environ.get("THERMO_ML_TOKEN", "")
 
 def _pdf_safe(txt) -> str:
     return str(txt or "").encode("latin-1", "replace").decode("latin-1")
-
-INTERNAL_TOKEN = os.environ.get("THERMO_ML_TOKEN", "")
 
 @app.middleware("http")
 async def verify_internal_token(request: Request, call_next):
@@ -21,7 +20,6 @@ async def verify_internal_token(request: Request, call_next):
             return JSONResponse(status_code=403, content={"error": "Forbidden: invalid internal token"})
     return await call_next(request)
 
-app = FastAPI(title="Thermo ML Sidecar")
 BASE_DIR = os.path.dirname(__file__)
 MODEL_PATH = os.path.join(BASE_DIR, "rework_risk_model.joblib")
 DB_PATH = "/home/zach/projects/thermo_rs/thermo_rs.db"
