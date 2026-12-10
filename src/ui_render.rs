@@ -24,13 +24,18 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
   let rem: String = j
     .pieces
     .iter()
-    .filter(|p| p.completed_qty < p.quantity)
+    .filter(|p| !p.is_complete())
     .map(|p| {
-      let left = p.quantity - p.completed_qty;
       let slab = if p.is_slab { " • Slab" } else { "" };
       format!(
         r##"<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;">{}" × {}" — <strong>{}</strong> of {} left ({} • {}{})</div>"##,
-        p.width, p.height, left, p.quantity, esc_html(&p.color), esc_html(&p.part_type), slab
+        p.width,
+        p.height,
+        p.remaining_qty(),
+        p.quantity,
+        esc_html(&p.color),
+        esc_html(&p.part_type),
+        slab
       )
     })
     .collect();
@@ -38,11 +43,15 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
   let done: String = j
     .pieces
     .iter()
-    .filter(|p| p.completed_qty >= p.quantity)
+    .filter(|p| p.is_complete())
     .map(|p| {
       format!(
         r##"<div style="padding:4px 0;border-bottom:1px solid #232734;font-size:13px;color:var(--green);">✓ {}" × {}" — {} pcs ({} • {})</div>"##,
-        p.width, p.height, p.quantity, esc_html(&p.color), esc_html(&p.part_type)
+        p.width,
+        p.height,
+        p.quantity,
+        esc_html(&p.color),
+        esc_html(&p.part_type)
       )
     })
     .collect();
@@ -58,7 +67,9 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
       };
       format!(
         r##"<div style="padding:6px 8px;background:#14171f;border-radius:5px;margin-bottom:5px;font-size:12.5px;"><span style="color:var(--gold);">{}{}:</span> {}</div>"##,
-        esc_html(&n.created_at), auth, esc_html(&n.note_text)
+        esc_html(&n.created_at),
+        auth,
+        esc_html(&n.note_text)
       )
     })
     .collect();
@@ -69,8 +80,7 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
     ""
   };
 
-  let is_open =
-    matches!(j.status, JobStatus::Active | JobStatus::ReworkRequired);
+  let is_open = j.status.is_open();
   let action_btns = if is_open {
     format!(
       r##"<button class="btn" onclick="openJobModal(selectedJob)">Edit Job</button><button class="btn-primary" onclick="setStatus({},'completed')">Mark Complete</button>"##,
@@ -172,7 +182,7 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
       </div>
     </div>
     {}
-    <p style="font-size:13px;color:#ccc;">Install: {} | Received Date: {}</p>
+    <p style="font-size:13px;color:#ccc;">Install: {} | Received Date: {} | Total Area: <strong>{:.1} sq ft</strong> ({} pcs left)</p>
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin:10px 0;font-size:12.5px;">
       <span>🛏 Beds Pressed: <strong style="color:var(--gold);">{}</strong> ({:.1} sq ft)</span>
       <span>📐 Est. Material: <strong style="color:#7dd3fc;">${:.2}</strong> ({} MDF • {} yds)</span>
@@ -191,6 +201,8 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
     schedule_warn,
     esc_html(inst_disp),
     esc_html(rec_disp),
+    j.total_sqft(),
+    j.remaining_pieces(),
     cs.tables_pressed,
     cs.sq_ft_pressed,
     cs.est_total_cost,
@@ -579,8 +591,7 @@ pub fn render_inventory_html(
   let q_low = q.trim().to_lowercase();
   let cat_low = cat.trim().to_lowercase();
 
-  let total_value: f64 =
-    items.iter().map(|it| it.quantity * it.unit_cost).sum();
+  let total_value: f64 = items.iter().map(|it| it.line_value()).sum();
   let filtered: Vec<&crate::db::InventoryItem> = items
     .iter()
     .filter(|it| {
@@ -594,8 +605,7 @@ pub fn render_inventory_html(
     })
     .collect();
 
-  let filtered_value: f64 =
-    filtered.iter().map(|it| it.quantity * it.unit_cost).sum();
+  let filtered_value: f64 = filtered.iter().map(|it| it.line_value()).sum();
 
   let mut html = format!(
     r##"<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;background:#14171f;border:1px solid #2e3444;border-radius:8px;padding:10px 14px;margin-bottom:10px;font-size:13px;">
@@ -616,8 +626,8 @@ pub fn render_inventory_html(
   }
 
   for it in filtered {
-    let low = it.quantity <= it.min_threshold;
-    let row_val = it.quantity * it.unit_cost;
+    let low = it.is_low_stock();
+    let row_val = it.line_value();
     let border_col = if low { "#ff6478" } else { "#2b303c" };
     let low_badge = if low {
       r##"<span style="color:#ff8fa3;font-weight:bold;margin-left:6px;">⚠ LOW STOCK</span>"##
@@ -671,13 +681,12 @@ pub fn render_hub_pulse_html(store: &crate::db::ThermoStore) -> String {
     .jobs
     .iter()
     .filter(|j| j.status.is_open())
-    .flat_map(|j| &j.pieces)
-    .map(|p| (p.quantity - p.completed_qty).max(0))
+    .map(|j| j.remaining_pieces())
     .sum();
   let low_stock = store
     .inventory
     .iter()
-    .filter(|it| it.quantity <= it.min_threshold)
+    .filter(|it| it.is_low_stock())
     .count();
 
   let rework_badge = if rework_jobs > 0 {
