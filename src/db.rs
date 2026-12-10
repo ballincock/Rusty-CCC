@@ -341,35 +341,159 @@ impl Default for ThermoStore {
 pub const SQLITE_DB_FILE: &str = "thermo_rs.db";
 const LEGACY_JSON_FILE: &str = "thermo_rs_data.json";
 
+#[derive(Clone, Debug, Default)]
+pub struct SqlAssembler {
+  columns: Vec<&'static str>,
+  table: &'static str,
+  where_parts: Vec<&'static str>,
+  order_by: Option<&'static str>,
+  limit: Option<i64>,
+  conflict_clause: Option<&'static str>,
+  params: Vec<rusqlite::types::Value>,
+}
+
+impl SqlAssembler {
+  pub fn table(table: &'static str) -> Self {
+    Self {
+      table,
+      ..Default::default()
+    }
+  }
+
+  pub fn cols(mut self, cols: &[&'static str]) -> Self {
+    self.columns.extend_from_slice(cols);
+    self
+  }
+
+  pub fn push_where(
+    mut self,
+    clause: &'static str,
+    val: impl Into<rusqlite::types::Value>,
+  ) -> Self {
+    self.where_parts.push(clause);
+    self.params.push(val.into());
+    self
+  }
+
+  pub fn order(mut self, ord: &'static str) -> Self {
+    self.order_by = Some(ord);
+    self
+  }
+
+  pub fn limit_rows(mut self, max: i64) -> Self {
+    self.limit = Some(max);
+    self
+  }
+
+  pub fn on_conflict(mut self, clause: &'static str) -> Self {
+    self.conflict_clause = Some(clause);
+    self
+  }
+
+  pub fn build_select(&self) -> (String, Vec<rusqlite::types::Value>) {
+    let mut sql =
+      format!("SELECT {} FROM {}", self.columns.join(", "), self.table);
+    let mut all_params = self.params.clone();
+    if !self.where_parts.is_empty() {
+      sql.push_str(" WHERE ");
+      sql.push_str(&self.where_parts.join(" AND "));
+    }
+    if let Some(ord) = self.order_by {
+      sql.push_str(" ORDER BY ");
+      sql.push_str(ord);
+    }
+    if let Some(lim) = self.limit {
+      sql.push_str(" LIMIT ?");
+      all_params.push(lim.into());
+    }
+    (sql, all_params)
+  }
+
+  pub fn build_insert(&self) -> String {
+    let placeholders: Vec<&str> = vec!["?"; self.columns.len()];
+    let mut sql = format!(
+      "INSERT INTO {} ({}) VALUES ({})",
+      self.table,
+      self.columns.join(", "),
+      placeholders.join(", ")
+    );
+    if let Some(conflict) = self.conflict_clause {
+      sql.push(' ');
+      sql.push_str(conflict);
+    }
+    sql
+  }
+
+  pub fn build_delete(&self) -> (String, Vec<rusqlite::types::Value>) {
+    let mut sql = format!("DELETE FROM {}", self.table);
+    if !self.where_parts.is_empty() {
+      sql.push_str(" WHERE ");
+      sql.push_str(&self.where_parts.join(" AND "));
+    }
+    (sql, self.params.clone())
+  }
+}
+
+pub fn build_create_table_sql(
+  table: &'static str,
+  col_defs: &[&'static str],
+  strict: bool,
+) -> String {
+  let suffix = if strict { " STRICT;" } else { ";" };
+  format!(
+    "CREATE TABLE IF NOT EXISTS {} ({}){}",
+    table,
+    col_defs.join(", "),
+    suffix
+  )
+}
+
 fn open_wal_db() -> rusqlite::Result<rusqlite::Connection> {
   let conn = rusqlite::Connection::open(SQLITE_DB_FILE)?;
   conn.busy_timeout(std::time::Duration::from_millis(3000))?;
-  conn.execute_batch(
+
+  let mut schema = String::from(
     "PRAGMA journal_mode = WAL;
      PRAGMA synchronous = FULL;
      PRAGMA foreign_keys = ON;
-     PRAGMA temp_store = MEMORY;
-     CREATE TABLE IF NOT EXISTS store_snapshot (
-         id INTEGER PRIMARY KEY CHECK (id = 1),
-         payload_json TEXT NOT NULL,
-         updated_at_ms INTEGER NOT NULL
-     );
-     CREATE TABLE IF NOT EXISTS jobs_index (
-         id INTEGER PRIMARY KEY,
-         job_number TEXT NOT NULL,
-         job_name TEXT NOT NULL,
-         status TEXT NOT NULL,
-         total_pcs INTEGER NOT NULL,
-         done_pcs INTEGER NOT NULL
-     );
-     CREATE TABLE IF NOT EXISTS inventory_index (
-         id INTEGER PRIMARY KEY,
-         name TEXT NOT NULL,
-         category TEXT NOT NULL,
-         quantity REAL NOT NULL,
-         min_threshold REAL NOT NULL
-     );",
-  )?;
+     PRAGMA temp_store = MEMORY;\n",
+  );
+  schema.push_str(&build_create_table_sql(
+    "store_snapshot",
+    &[
+      "id INTEGER PRIMARY KEY CHECK (id = 1)",
+      "payload_json TEXT NOT NULL",
+      "updated_at_ms INTEGER NOT NULL",
+    ],
+    false,
+  ));
+  schema.push('\n');
+  schema.push_str(&build_create_table_sql(
+    "jobs_index",
+    &[
+      "id INTEGER PRIMARY KEY",
+      "job_number TEXT NOT NULL",
+      "job_name TEXT NOT NULL",
+      "status TEXT NOT NULL",
+      "total_pcs INTEGER NOT NULL",
+      "done_pcs INTEGER NOT NULL",
+    ],
+    false,
+  ));
+  schema.push('\n');
+  schema.push_str(&build_create_table_sql(
+    "inventory_index",
+    &[
+      "id INTEGER PRIMARY KEY",
+      "name TEXT NOT NULL",
+      "category TEXT NOT NULL",
+      "quantity REAL NOT NULL",
+      "min_threshold REAL NOT NULL",
+    ],
+    false,
+  ));
+
+  conn.execute_batch(&schema)?;
   let _ = crate::security::audit::init_audit_table(&conn);
   harden_store_acl(SQLITE_DB_FILE);
   Ok(conn)
@@ -377,11 +501,16 @@ fn open_wal_db() -> rusqlite::Result<rusqlite::Connection> {
 
 pub fn load_store() -> Mutex<ThermoStore> {
   if let Ok(conn) = open_wal_db() {
-    if let Ok(json_str) = conn.query_row(
-      "SELECT payload_json FROM store_snapshot WHERE id = 1",
-      [],
-      |row| row.get::<_, String>(0),
-    ) {
+    let (sql, vals) = SqlAssembler::table("store_snapshot")
+      .cols(&["payload_json"])
+      .push_where("id = ?", 1i64)
+      .build_select();
+
+    if let Ok(json_str) =
+      conn.query_row(&sql, rusqlite::params_from_iter(vals), |row| {
+        row.get::<_, String>(0)
+      })
+    {
       if let Ok(mut parsed) = serde_json::from_str::<ThermoStore>(&json_str) {
         if !parsed.users.is_empty()
           && !parsed.users.iter().any(|u| u.role == UserRole::Admin)
@@ -421,22 +550,31 @@ fn try_save_store(store: &mut ThermoStore) -> Result<(), String> {
     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
     .map_err(|e| format!("TX start error: {}", e))?;
 
-  tx.execute(
-    "INSERT INTO store_snapshot (id, payload_json, updated_at_ms)
-     VALUES (1, ?1, ?2)
-     ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at_ms = excluded.updated_at_ms",
-    rusqlite::params![json_str, now],
-  )
-  .map_err(|e| format!("Snapshot upsert error: {}", e))?;
+  let snap_sql = SqlAssembler::table("store_snapshot")
+    .cols(&["id", "payload_json", "updated_at_ms"])
+    .on_conflict(
+      "ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at_ms = excluded.updated_at_ms",
+    )
+    .build_insert();
+  tx.execute(&snap_sql, rusqlite::params![1i64, json_str, now])
+    .map_err(|e| format!("Snapshot upsert error: {}", e))?;
 
-  tx.execute("DELETE FROM jobs_index", [])
+  let (del_jobs_sql, _) = SqlAssembler::table("jobs_index").build_delete();
+  tx.execute(&del_jobs_sql, [])
     .map_err(|e| format!("jobs_index clear error: {}", e))?;
   {
+    let ins_job_sql = SqlAssembler::table("jobs_index")
+      .cols(&[
+        "id",
+        "job_number",
+        "job_name",
+        "status",
+        "total_pcs",
+        "done_pcs",
+      ])
+      .build_insert();
     let mut stmt = tx
-      .prepare(
-        "INSERT INTO jobs_index (id, job_number, job_name, status, total_pcs, done_pcs)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-      )
+      .prepare(&ins_job_sql)
       .map_err(|e| format!("jobs_index prepare error: {}", e))?;
     for j in &store.jobs {
       let total_pcs: i64 = j.pieces.iter().map(|p| p.quantity).sum();
@@ -455,14 +593,15 @@ fn try_save_store(store: &mut ThermoStore) -> Result<(), String> {
     }
   }
 
-  tx.execute("DELETE FROM inventory_index", [])
+  let (del_inv_sql, _) = SqlAssembler::table("inventory_index").build_delete();
+  tx.execute(&del_inv_sql, [])
     .map_err(|e| format!("inventory_index clear error: {}", e))?;
   {
+    let ins_inv_sql = SqlAssembler::table("inventory_index")
+      .cols(&["id", "name", "category", "quantity", "min_threshold"])
+      .build_insert();
     let mut stmt = tx
-      .prepare(
-        "INSERT INTO inventory_index (id, name, category, quantity, min_threshold)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-      )
+      .prepare(&ins_inv_sql)
       .map_err(|e| format!("inventory_index prepare error: {}", e))?;
     for it in &store.inventory {
       stmt
@@ -561,4 +700,76 @@ pub fn create_hot_backup() -> Result<String, String> {
     }
   }
   Ok(dest)
+}
+
+#[cfg(test)]
+mod sql_assembler_tests {
+  use super::*;
+
+  #[test]
+  fn builds_and_executes_fragmented_queries() {
+    let ddl = build_create_table_sql(
+      "test_items",
+      &[
+        "id INTEGER PRIMARY KEY",
+        "name TEXT NOT NULL",
+        "qty INTEGER NOT NULL",
+      ],
+      true,
+    );
+    assert_eq!(
+      ddl,
+      "CREATE TABLE IF NOT EXISTS test_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, qty INTEGER NOT NULL) STRICT;"
+    );
+
+    let ins = SqlAssembler::table("test_items")
+      .cols(&["id", "name", "qty"])
+      .on_conflict("ON CONFLICT(id) DO UPDATE SET qty = excluded.qty")
+      .build_insert();
+    assert_eq!(
+      ins,
+      "INSERT INTO test_items (id, name, qty) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET qty = excluded.qty"
+    );
+
+    let (sel, params) = SqlAssembler::table("test_items")
+      .cols(&["id", "name", "qty"])
+      .push_where("qty >= ?", 5i64)
+      .order("id ASC")
+      .limit_rows(10)
+      .build_select();
+    assert_eq!(
+      sel,
+      "SELECT id, name, qty FROM test_items WHERE qty >= ? ORDER BY id ASC LIMIT ?"
+    );
+    assert_eq!(params.len(), 2);
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(&ddl).unwrap();
+    conn
+      .execute(&ins, rusqlite::params![1i64, "Frost White", 8i64])
+      .unwrap();
+    conn
+      .execute(&ins, rusqlite::params![2i64, "Alabaster", 2i64])
+      .unwrap();
+
+    let mut stmt = conn.prepare(&sel).unwrap();
+    let rows: Vec<(i64, String, i64)> = stmt
+      .query_map(rusqlite::params_from_iter(params), |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+      })
+      .unwrap()
+      .map(Result::unwrap)
+      .collect();
+
+    assert_eq!(rows, vec![(1, "Frost White".to_string(), 8)]);
+
+    let (del, del_params) = SqlAssembler::table("test_items")
+      .push_where("id = ?", 2i64)
+      .build_delete();
+    assert_eq!(del, "DELETE FROM test_items WHERE id = ?");
+    let deleted = conn
+      .execute(&del, rusqlite::params_from_iter(del_params))
+      .unwrap();
+    assert_eq!(deleted, 1);
+  }
 }
