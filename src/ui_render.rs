@@ -165,6 +165,7 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn" style="border-color:#e5c07b;color:#e5c07b;" onclick="openIncidentForm('go_back')">↩ Go Back</button>
         <button class="btn" style="border-color:#ff6478;color:#ff8fa3;" onclick="openIncidentForm('service_call')">🛠 Service Call</button>
+        <button class="btn" style="border-color:#7dd3fc;color:#7dd3fc;" onclick="openJobTravelerPdf({})">🖨 Print Traveler PDF</button>
         {}
       </div>
     </div>
@@ -196,6 +197,7 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
     esc_html(&j.job_name),
     esc_html(&j.job_number),
     rework_tag,
+    j.id,
     action_btns,
     j.id,
     schedule_warn,
@@ -1189,6 +1191,7 @@ pub fn render_admin_html(
   users: &[crate::db::UserAccount],
   verify: &serde_json::Value,
   entries: &[serde_json::Value],
+  digest: Option<&serde_json::Value>,
 ) -> String {
   let valid = verify["valid"].as_bool().unwrap_or(false);
   let total_entries = verify["total_entries"].as_i64().unwrap_or(0);
@@ -1216,6 +1219,56 @@ pub fn render_admin_html(
     )
   };
 
+  let health_banner = match digest {
+    Some(d) => {
+      let count = d["issue_count"].as_u64().unwrap_or(0);
+      if count == 0 {
+        r##"<div style="padding:10px 14px;border-radius:8px;background:rgba(74,222,128,0.10);border:1px solid #22c55e;color:var(--green);margin-bottom:12px;font-size:13px;">
+          ✓ <strong>Workshop Health Digest:</strong> All clear — zero unverified colors, tight turnarounds, missing quotes, or low-stock items.
+        </div>"##
+          .to_string()
+      } else {
+        let items_html: String = d["findings"]
+          .as_array()
+          .map(|arr| {
+            arr
+              .iter()
+              .take(12)
+              .map(|f| {
+                let sev = f["severity"].as_str().unwrap_or("info");
+                let code = f["code"].as_str().unwrap_or("NOTICE");
+                let msg = f["msg"].as_str().unwrap_or("");
+                let badge_col = match sev {
+                  "high" => "#ff8fa3",
+                  "warn" => "#fcd34d",
+                  _ => "#7dd3fc",
+                };
+                format!(
+                  r##"<li style="margin:3px 0;"><strong style="color:{};">[{}]</strong> {}</li>"##,
+                  badge_col,
+                  esc_html(code),
+                  esc_html(msg)
+                )
+              })
+              .collect()
+          })
+          .unwrap_or_default();
+
+        format!(
+          r##"<div style="padding:10px 14px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid #f59e0b;color:#e5e7eb;margin-bottom:12px;font-size:12.5px;">
+            <div style="color:#fcd34d;font-weight:bold;margin-bottom:4px;">🩺 Workshop Health Digest — {} Active Notice(s)</div>
+            <ul style="margin:0;padding-left:18px;">{}</ul>
+          </div>"##,
+          count, items_html
+        )
+      }
+    }
+    None => r##"<div style="padding:8px 12px;border-radius:8px;background:#14171f;border:1px solid #2e3444;color:#9ca3af;margin-bottom:12px;font-size:12px;">
+      ℹ️ Workshop Health Digest offline (Python sidecar starting or unavailable).
+    </div>"##
+      .to_string(),
+  };
+
   let user_rows: String = users
     .iter()
     .map(|u| {
@@ -1230,7 +1283,8 @@ pub fn render_admin_html(
       format!(
         r##"<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #232734;font-size:13px;">
           <div><strong>{u}</strong> <span style="color:#888;font-size:11px;">(Joined {joined})</span></div>
-            <select data-user="{u}" onchange="setOperatorRole(this.dataset.user, this.value)" style="background:#14161c;color:#fff;border:1px solid #4a5060;border-radius:5px;padding:4px 8px;">            <option value="operator" {op_sel}>Operator</option>
+          <select data-user="{u}" onchange="setOperatorRole(this.dataset.user, this.value)" style="background:#14161c;color:#fff;border:1px solid #4a5060;border-radius:5px;padding:4px 8px;">
+            <option value="operator" {op_sel}>Operator</option>
             <option value="lead" {ld_sel}>Lead</option>
             <option value="admin" {ad_sel}>Admin</option>
           </select>
@@ -1278,6 +1332,7 @@ pub fn render_admin_html(
 
   format!(
     r##"{chain_banner}
+    {health_banner}
     <div class="card" style="padding:0;margin-bottom:12px;overflow:hidden;">
       <div style="padding:8px 12px;background:#161922;border-bottom:1px solid #2c3140;font-size:12px;font-weight:700;color:var(--gold);text-transform:uppercase;">Operator Roles (RBAC)</div>
       {user_rows}
@@ -1287,6 +1342,7 @@ pub fn render_admin_html(
       <div style="max-height:280px;overflow-y:auto;">{audit_rows}</div>
     </div>"##,
     chain_banner = chain_banner,
+    health_banner = health_banner,
     user_rows = user_rows,
     audit_rows = audit_rows
   )
