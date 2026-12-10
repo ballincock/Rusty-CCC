@@ -1990,6 +1990,24 @@ async fn ui_admin(
     db::SQLITE_DB_FILE,
   ))
   .unwrap_or_default();
+
+  let digest_val = if let Ok(client) = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_millis(1500))
+    .build()
+  {
+    match client
+      .get("http://127.0.0.1:5001")
+      .header("X-Internal-Token", ml_internal_token())
+      .send()
+      .await
+    {
+      Ok(r) => r.json::<serde_json::Value>().await.ok(),
+      Err(_) => None,
+    }
+  } else {
+    None
+  };
+
   let empty = Vec::new();
   let entries_arr = entries_val.as_array().unwrap_or(&empty);
 
@@ -1997,6 +2015,7 @@ async fn ui_admin(
     &users,
     &verify_val,
     entries_arr,
+    digest_val.as_ref(),
   ))
   .into_response()
 }
@@ -2422,6 +2441,88 @@ async fn api_ml_forecast(
   }
 }
 
+async fn api_job_traveler_pdf(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Path(id): Path<i64>,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+  }
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(6))
+    .build()
+    .unwrap();
+  let url = format!("http://127.0.0{}", id);
+  match client
+    .get(&url)
+    .header("X-Internal-Token", ml_internal_token())
+    .send()
+    .await
+  {
+    Ok(r) if r.status().is_success() => match r.bytes().await {
+      Ok(bytes) => (
+        [
+          (header::CONTENT_TYPE, "application/pdf".to_string()),
+          (
+            header::CONTENT_DISPOSITION,
+            format!("inline; filename=\"traveler_job_{}.pdf\"", id),
+          ),
+        ],
+        bytes,
+      )
+        .into_response(),
+      Err(_) => (StatusCode::BAD_GATEWAY, "Failed reading PDF").into_response(),
+    },
+    Ok(r) => (
+      StatusCode::from_u16(r.status().as_u16())
+        .unwrap_or(StatusCode::BAD_GATEWAY),
+      "Traveler generation failed",
+    )
+      .into_response(),
+    Err(_) => {
+      (StatusCode::SERVICE_UNAVAILABLE, "PDF sidecar offline").into_response()
+    }
+  }
+}
+
+async fn api_health_digest(
+  State(st): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> impl IntoResponse {
+  if require_user(&st, &headers, None).is_err() {
+    return (
+      StatusCode::UNAUTHORIZED,
+      Json(json!({ "error": "Unauthorized" })),
+    )
+      .into_response();
+  }
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(4))
+    .build()
+    .unwrap();
+  match client
+    .get("http://127.0.0")
+    .header("X-Internal-Token", ml_internal_token())
+    .send()
+    .await
+  {
+    Ok(r) => match r.json::<serde_json::Value>().await {
+      Ok(data) => Json(data).into_response(),
+      Err(_) => (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({ "error": "Bad digest response" })),
+      )
+        .into_response(),
+    },
+    Err(_) => (
+      StatusCode::SERVICE_UNAVAILABLE,
+      Json(json!({ "error": "Sidecar offline" })),
+    )
+      .into_response(),
+  }
+}
+
 async fn run_axum_server() {
   let (tx, _) = broadcast::channel::<String>(128);
   let state = Arc::new(AppState {
@@ -2522,6 +2623,8 @@ async fn run_axum_server() {
     .route("/ui/chat", get(ui_chat))
     .route("/ui/tpl-jobs", get(ui_tpl_jobs))
     .route("/ui/admin", get(ui_admin))
+    .route("/api/jobs/:id/traveler.pdf", get(api_job_traveler_pdf))
+    .route("/api/health/digest", get(api_health_digest))
     .layer(axum::middleware::from_fn(security_headers_mw))
     .with_state(state);
   let bind_addr = std::env::var("THERMO_BIND_ADDR")
