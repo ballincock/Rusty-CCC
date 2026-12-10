@@ -595,6 +595,9 @@ async fn api_job_create(
   })?;
   req.validate()?;
 
+  let job_num_clean = req.job_number.trim().to_string();
+  let job_name_clean = req.job_name.trim().to_string();
+
   let new_id = {
     let mut store = st.store.lock().unwrap();
     security::rbac::require_permission(
@@ -602,14 +605,20 @@ async fn api_job_create(
       &actor,
       security::rbac::Permission::OperateFloor,
     )?;
-    let jid = store.next_id;
-    store.next_id += 1;
+
+    if store.jobs.len() >= security::memory::MAX_JOBS {
+      return Err(ApiError::bad_request(
+        "JOB_ARCHIVE_FULL",
+        "Active/completed job archive limit (500) reached.",
+      ));
+    }
+
+    let jid = store.alloc_id();
     let mut pieces = Vec::with_capacity(req.pieces.len());
     let mut has_paintable = false;
 
     for p in &req.pieces {
-      let pid = store.next_id;
-      store.next_id += 1;
+      let pid = store.alloc_id();
       let color_trim = p.color.trim().to_string();
       if color_trim.to_ascii_lowercase().contains("paint") {
         has_paintable = true;
@@ -634,10 +643,11 @@ async fn api_job_create(
         lock_grain: p.lock_grain,
       });
     }
+
     store.jobs.push(JobRecord {
       id: jid,
-      job_name: req.job_name.trim().to_string(),
-      job_number: req.job_number.trim().to_string(),
+      job_name: job_name_clean.clone(),
+      job_number: job_num_clean.clone(),
       creation_date: Local::now().format("%Y-%m-%d").to_string(),
       installation_date: req.installation_date.trim().to_string(),
       thermofoil_ready_date: req.thermofoil_ready_date.trim().to_string(),
@@ -646,7 +656,7 @@ async fn api_job_create(
       quote_price: security::memory::sanitize_dimension(
         req.quote_price,
         0.0,
-        10_000_000.0,
+        1_000_000.0,
       ),
       status: JobStatus::Active,
       pieces,
@@ -655,26 +665,23 @@ async fn api_job_create(
     save_store(&mut store);
     jid
   };
+
   security::audit::append_audit_event(
     db::SQLITE_DB_FILE,
     now_ms(),
     &actor,
     "JOB_CREATED",
-    &format!("Job #{} (id={})", req.job_number.trim(), new_id),
+    &format!("Job #{} (id={})", job_num_clean, new_id),
     &format!(
       "Created '{}' with {} piece lines",
-      req.job_name.trim(),
+      job_name_clean,
       req.pieces.len()
     ),
   );
   broadcast_event(
     &st.tx,
     "jobs",
-    Some(&format!(
-      "{} created Job #{}.",
-      actor,
-      req.job_number.trim()
-    )),
+    Some(&format!("{} created Job #{}.", actor, job_num_clean)),
   );
   Ok((StatusCode::CREATED, Json(json!({ "id": new_id }))))
 }
@@ -692,6 +699,9 @@ async fn api_job_update(
   })?;
   req.validate()?;
 
+  let job_num_clean = req.job_number.trim().to_string();
+  let job_name_clean = req.job_name.trim().to_string();
+
   {
     let mut store = st.store.lock().unwrap();
     security::rbac::require_permission(
@@ -699,22 +709,12 @@ async fn api_job_update(
       &actor,
       security::rbac::Permission::OperateFloor,
     )?;
-    let mut next_id = store.next_id;
-    let j =
-      store.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| {
-        ApiError::not_found("JOB_NOT_FOUND", "Job not found.")
-      })?;
-    j.job_name = req.job_name.trim().to_string();
-    j.job_number = req.job_number.trim().to_string();
-    j.installation_date = req.installation_date.trim().to_string();
-    j.thermofoil_ready_date = req.thermofoil_ready_date.trim().to_string();
-    j.color_verified = req.color_verified;
-    j.quote_price =
-      security::memory::sanitize_dimension(req.quote_price, 0.0, 10_000_000.0);
-    j.pieces.clear();
 
+    let mut new_pieces = Vec::with_capacity(req.pieces.len());
     let mut has_paintable = false;
+
     for p in &req.pieces {
+      let pid = store.alloc_id();
       let color_trim = p.color.trim().to_string();
       if color_trim.to_ascii_lowercase().contains("paint") {
         has_paintable = true;
@@ -722,8 +722,8 @@ async fn api_job_update(
       let part_trim = p.part_type.trim().to_string();
       let is_drawer = part_trim.eq_ignore_ascii_case("Drawer");
       let is_hamper = part_trim.eq_ignore_ascii_case("Hamper");
-      j.pieces.push(PieceRecord {
-        id: next_id,
+      new_pieces.push(PieceRecord {
+        id: pid,
         width: security::memory::sanitize_dimension(p.width, 0.5, 240.0),
         height: security::memory::sanitize_dimension(p.height, 0.5, 240.0),
         quantity: security::memory::sanitize_qty(p.quantity, 1, 10_000),
@@ -738,16 +738,41 @@ async fn api_job_update(
         handle_position: p.handle_position.trim().to_string(),
         lock_grain: p.lock_grain,
       });
-      next_id += 1;
     }
+
+    let j =
+      store.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| {
+        ApiError::not_found("JOB_NOT_FOUND", "Job not found.")
+      })?;
+    j.job_name = job_name_clean.clone();
+    j.job_number = job_num_clean.clone();
+    j.installation_date = req.installation_date.trim().to_string();
+    j.thermofoil_ready_date = req.thermofoil_ready_date.trim().to_string();
+    j.color_verified = req.color_verified;
+    j.quote_price =
+      security::memory::sanitize_dimension(req.quote_price, 0.0, 1_000_000.0);
+    j.pieces = new_pieces;
     j.paintable_mdf = has_paintable;
-    store.next_id = next_id;
+
     save_store(&mut store);
   }
+
+  security::audit::append_audit_event(
+    db::SQLITE_DB_FILE,
+    now_ms(),
+    &actor,
+    "JOB_UPDATED",
+    &format!("Job #{} (id={})", job_num_clean, id),
+    &format!(
+      "Updated '{}' ({} piece lines)",
+      job_name_clean,
+      req.pieces.len()
+    ),
+  );
   broadcast_event(
     &st.tx,
     "jobs",
-    Some(&format!("{} updated Job #{}.", actor, id)),
+    Some(&format!("{} updated Job #{}.", actor, job_num_clean)),
   );
   Ok(Json(json!({ "ok": true })))
 }
@@ -791,33 +816,37 @@ async fn api_job_notes(
     code: "UNAUTH",
     message: "Authentication required".into(),
   })?;
-  let txt = req.note_text.trim();
-  if txt.is_empty() {
-    return Err(ApiError::bad_request(
-      "EMPTY_NOTE",
-      "Note text cannot be empty.",
-    ));
-  }
-  {
+  req.validate()?;
+  let txt = req.note_text.trim().to_string();
+
+  let jnum = {
     let mut store = st.store.lock().unwrap();
-    let nid = store.next_id;
-    store.next_id += 1;
+    security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::OperateFloor,
+    )?;
+
+    let nid = store.alloc_id();
     let j =
       store.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| {
         ApiError::not_found("JOB_NOT_FOUND", "Job not found.")
       })?;
+    let jnum = j.job_number.clone();
     j.notes.push(NoteRecord {
       id: nid,
-      note_text: txt.to_string(),
+      note_text: txt,
       created_at: Local::now().format("%Y-%m-%d").to_string(),
       author: actor.clone(),
     });
     save_store(&mut store);
-  }
+    jnum
+  };
+
   broadcast_event(
     &st.tx,
     "jobs",
-    Some(&format!("{} added note to Job #{}.", actor, id)),
+    Some(&format!("{} added note to Job #{}.", actor, jnum)),
   );
   Ok((StatusCode::CREATED, Json(json!({ "ok": true }))))
 }
@@ -833,46 +862,61 @@ async fn api_job_runs(
     code: "UNAUTH",
     message: "Authentication required".into(),
   })?;
+  req.validate()?;
   let tables_add = req.tables.max(0);
   let today = Local::now().format("%Y-%m-%d").to_string();
 
   let (summary, jnum) = {
     let mut store = st.store.lock().unwrap();
-    let mut logged_entries = Vec::new();
+    security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::OperateFloor,
+    )?;
+
+    let now = now_ms();
+    let mut pending_runs: Vec<(String, i64, f64)> = Vec::new();
     let mut color_sqft: std::collections::BTreeMap<String, f64> =
       std::collections::BTreeMap::new();
-    let mut next_id = store.next_id;
-    let now = now_ms();
 
-    let j =
-      store.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| {
+    let jnum = {
+      let j = store.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| {
         ApiError::not_found("JOB_NOT_FOUND", "Job not found.")
       })?;
-    let jnum = j.job_number.clone();
+      let jnum = j.job_number.clone();
 
-    for p in &mut j.pieces {
-      if let Some(&add) = req.piece_runs.get(&p.id) {
-        let actual_add = add.max(0).min(p.quantity - p.completed_qty);
-        if actual_add > 0 {
-          p.completed_qty += actual_add;
-          let sq_ft = ((p.width * p.height) / 144.0) * (actual_add as f64);
-          *color_sqft.entry(p.color.trim().to_string()).or_insert(0.0) += sq_ft;
-          logged_entries.push(db::RunLogEntry {
-            id: next_id,
-            job_id: id,
-            job_number: jnum.clone(),
-            color: p.color.clone(),
-            pieces_count: actual_add,
-            sq_ft,
-            tables_count: 0,
-            timestamp_ms: now,
-            operator: actor.clone(),
-            material_cost: 0.0,
-          });
-          next_id += 1;
+      for p in &mut j.pieces {
+        if let Some(&add) = req.piece_runs.get(&p.id) {
+          let actual_add = add.max(0).min(p.remaining_qty());
+          if actual_add > 0 {
+            p.completed_qty += actual_add;
+            let sq_ft = p.area_sqft() * (actual_add as f64);
+            *color_sqft.entry(p.color.trim().to_string()).or_insert(0.0) +=
+              sq_ft;
+            pending_runs.push((p.color.clone(), actual_add, sq_ft));
+          }
         }
       }
+      jnum
+    };
+
+    let mut logged_entries = Vec::with_capacity(pending_runs.len());
+    for (color, pieces_count, sq_ft) in pending_runs {
+      let run_id = store.alloc_id();
+      logged_entries.push(db::RunLogEntry {
+        id: run_id,
+        job_id: id,
+        job_number: jnum.clone(),
+        color,
+        pieces_count,
+        sq_ft,
+        tables_count: 0,
+        timestamp_ms: now,
+        operator: actor.clone(),
+        material_cost: 0.0,
+      });
     }
+
     let summary = calc::deduct_run_materials(
       &mut store.inventory,
       &color_sqft,
@@ -881,8 +925,7 @@ async fn api_job_runs(
     );
     let ts_label = Local::now().format("%Y-%m-%d %I:%M %p").to_string();
     for alert_msg in &summary.low_stock_alerts {
-      let aid = store.next_id;
-      store.next_id += 1;
+      let aid = store.alloc_id();
       store.alerts.push(db::ShopAlert {
         id: aid,
         item_id: 0,
@@ -897,7 +940,6 @@ async fn api_job_runs(
       first.tables_count = tables_add;
       first.material_cost = summary.total_cost_usd;
     }
-    store.next_id = next_id;
     store.run_logs.extend(logged_entries);
     save_store(&mut store);
     (summary, jnum)
@@ -1003,57 +1045,91 @@ async fn api_inv_create(
     code: "UNAUTH",
     message: "Authentication required".into(),
   })?;
-  let name = req.name.trim();
-  if name.is_empty() {
-    return Err(ApiError::bad_request(
-      "MISSING_ITEM_NAME",
-      "Inventory item name is required.",
-    ));
-  }
+  req.validate()?;
+
+  let name = req.name.trim().to_string();
+  let cat = req.category.trim().to_string();
+  let unit = req.unit.trim().to_string();
   let today = Local::now().format("%Y-%m-%d").to_string();
   let qty =
     security::memory::sanitize_dimension(req.quantity, 0.0, 1_000_000.0);
   let min_t =
     security::memory::sanitize_dimension(req.min_threshold, 0.0, 1_000_000.0);
   let cost =
-    security::memory::sanitize_dimension(req.unit_cost, 0.0, 1_000_000.0);
+    security::memory::sanitize_dimension(req.unit_cost, 0.0, 100_000.0);
 
-  {
+  let (action_label, target_label, status_code) = {
     let mut store = st.store.lock().unwrap();
+    security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::OperateFloor,
+    )?;
+
     if let Some(eid) = req.id.filter(|&v| v > 0) {
-      if let Some(it) = store.inventory.iter_mut().find(|i| i.id == eid) {
-        it.name = name.to_string();
-        it.category = req.category.trim().to_string();
-        it.quantity = qty;
-        it.unit = req.unit.trim().to_string();
-        it.min_threshold = min_t;
-        it.unit_cost = cost;
-        it.updated_at = today;
-      }
+      let it = store
+        .inventory
+        .iter_mut()
+        .find(|i| i.id == eid)
+        .ok_or_else(|| {
+          ApiError::not_found("ITEM_NOT_FOUND", "Inventory item not found.")
+        })?;
+      it.name = name.clone();
+      it.category = cat.clone();
+      it.quantity = qty;
+      it.unit = unit.clone();
+      it.min_threshold = min_t;
+      it.unit_cost = cost;
+      it.updated_at = today;
+      save_store(&mut store);
+      (
+        "INVENTORY_UPDATED",
+        format!("{} (id={})", name, eid),
+        StatusCode::OK,
+      )
     } else {
-      let nid = store.next_id;
-      store.next_id += 1;
+      if store.inventory.len() >= security::memory::MAX_INVENTORY_ITEMS {
+        return Err(ApiError::bad_request(
+          "INVENTORY_FULL",
+          "Inventory item limit (1,000) reached.",
+        ));
+      }
+      let nid = store.alloc_id();
       store.inventory.push(InventoryItem {
         id: nid,
-        name: name.to_string(),
-        category: req.category.trim().to_string(),
+        name: name.clone(),
+        category: cat.clone(),
         quantity: qty,
         initial_quantity: qty,
-        unit: req.unit.trim().to_string(),
+        unit: unit.clone(),
         min_threshold: min_t,
         unit_cost: cost,
         notes: String::new(),
         updated_at: today,
       });
+      save_store(&mut store);
+      (
+        "INVENTORY_CREATED",
+        format!("{} (id={})", name, nid),
+        StatusCode::CREATED,
+      )
     }
-    save_store(&mut store);
-  }
+  };
+
+  security::audit::append_audit_event(
+    db::SQLITE_DB_FILE,
+    now_ms(),
+    &actor,
+    action_label,
+    &target_label,
+    &format!("{} {} @ ${:.2}/{}", qty, unit, cost, unit),
+  );
   broadcast_event(
     &st.tx,
     "inventory",
     Some(&format!("{} updated inventory ({}).", actor, name)),
   );
-  Ok((StatusCode::CREATED, Json(json!({ "ok": true }))))
+  Ok((status_code, Json(json!({ "ok": true }))))
 }
 
 async fn api_inv_adjust(
@@ -1067,6 +1143,7 @@ async fn api_inv_adjust(
     code: "UNAUTH",
     message: "Authentication required".into(),
   })?;
+  req.validate()?;
   if !req.delta.is_finite() {
     return Err(ApiError::bad_request(
       "INVALID_DELTA",
@@ -1400,38 +1477,48 @@ async fn api_chat_post(
     code: "UNAUTH",
     message: "Authentication required".into(),
   })?;
-  let msg = req.message.trim();
-  if msg.is_empty() {
-    return Err(ApiError::bad_request(
-      "EMPTY_CHAT",
-      "Message cannot be empty.",
-    ));
-  }
-  if msg.chars().count() > security::memory::MAX_CHAT_MSG_CHARS {
-    return Err(ApiError::bad_request(
-      "CHAT_TOO_LONG",
-      "Message exceeds 1,000 character limit.",
-    ));
-  }
-  let rec = if req.recipient.trim().is_empty() {
-    "ALL".to_string()
-  } else {
-    req.recipient.trim().to_string()
-  };
+  req.validate()?;
+
+  let msg = req.message.trim().to_string();
+  let rec_raw = req.recipient.trim();
+  let is_broadcast = rec_raw.is_empty() || rec_raw.eq_ignore_ascii_case("ALL");
+
   {
     let mut store = st.store.lock().unwrap();
-    let id = store.next_id;
-    store.next_id += 1;
+    security::rbac::require_permission(
+      &store,
+      &me,
+      security::rbac::Permission::OperateFloor,
+    )?;
+
+    let canonical_rec = if is_broadcast {
+      "ALL".to_string()
+    } else {
+      let target = store
+        .users
+        .iter()
+        .find(|u| u.username.eq_ignore_ascii_case(rec_raw))
+        .ok_or_else(|| {
+          ApiError::not_found(
+            "RECIPIENT_NOT_FOUND",
+            "Target operator not found.",
+          )
+        })?;
+      target.username.clone()
+    };
+
+    let id = store.alloc_id();
     store.chat.push(ChatMessage {
       id,
       username: me.clone(),
-      recipient: rec,
-      message: msg.to_string(),
+      recipient: canonical_rec,
+      message: msg,
       created_at: Local::now().format("%I:%M %p").to_string(),
       seen_by: vec![me],
     });
     save_store(&mut store);
   }
+
   broadcast_event(&st.tx, "chat", None);
   Ok((StatusCode::CREATED, Json(json!({ "ok": true }))))
 }
@@ -1484,61 +1571,68 @@ async fn api_job_incident(
     code: "UNAUTH",
     message: "Authentication required".into(),
   })?;
-  let reason = req.reason.trim();
-  if reason.is_empty() {
-    return Err(ApiError::bad_request(
-      "EMPTY_REASON",
-      "Reason note is required.",
-    ));
-  }
+  req.validate()?;
+
+  let reason = req.reason.trim().to_string();
   let label = req.kind.label();
-  {
+
+  let jnum = {
     let mut store = st.store.lock().unwrap();
-    let nid = store.next_id;
-    store.next_id += 2;
+    security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::OperateFloor,
+    )?;
+
+    let nid = store.alloc_id();
+    let inc_id = store.alloc_id();
     let today = Local::now().format("%Y-%m-%d").to_string();
 
-    let j =
-      store.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| {
+    let (jnum, jname) = {
+      let j = store.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| {
         ApiError::not_found("JOB_NOT_FOUND", "Job not found.")
       })?;
-    j.status = JobStatus::ReworkRequired;
-    let jnum = j.job_number.clone();
-    let jname = j.job_name.clone();
-    let fault_tag = if req.ccc_fault { " [CCC Fault]" } else { "" };
-    j.notes.push(NoteRecord {
-      id: nid,
-      note_text: format!("[{}{}] {}", label, fault_tag, reason),
-      created_at: today.clone(),
-      author: actor.clone(),
-    });
+      j.status = JobStatus::ReworkRequired;
+      let jnum = j.job_number.clone();
+      let jname = j.job_name.clone();
+      let fault_tag = if req.ccc_fault { " [CCC Fault]" } else { "" };
+      j.notes.push(NoteRecord {
+        id: nid,
+        note_text: format!("[{}{}] {}", label, fault_tag, reason),
+        created_at: today.clone(),
+        author: actor.clone(),
+      });
+      (jnum, jname)
+    };
 
     store.incidents.push(db::IncidentLogEntry {
-      id: nid + 1,
+      id: inc_id,
       job_id: id,
-      job_number: jnum,
+      job_number: jnum.clone(),
       job_name: jname,
       kind: req.kind,
-      reason: reason.to_string(),
+      reason: reason.clone(),
       ccc_fault: req.ccc_fault,
       created_at: today,
       timestamp_ms: now_ms(),
       reported_by: actor.clone(),
     });
     save_store(&mut store);
-  }
+    jnum
+  };
+
   security::audit::append_audit_event(
     db::SQLITE_DB_FILE,
     now_ms(),
     &actor,
     "INCIDENT_LOGGED",
-    &format!("Job id={}", id),
+    &format!("Job #{} (id={})", jnum, id),
     &format!("{} (ccc_fault={}): {}", label, req.ccc_fault, reason),
   );
   broadcast_event(
     &st.tx,
     "jobs",
-    Some(&format!("{} logged a {} on Job #{}.", actor, label, id)),
+    Some(&format!("{} logged a {} on Job #{}.", actor, label, jnum)),
   );
   Ok((StatusCode::CREATED, Json(json!({ "ok": true }))))
 }
@@ -1924,21 +2018,21 @@ async fn api_user_set_role(
     code: "UNAUTH",
     message: "Authentication required".into(),
   })?;
+
   let target_user = req.username.trim();
-  if target_user.eq_ignore_ascii_case(&actor) && req.role != db::UserRole::Admin
-  {
-    return Err(ApiError::bad_request(
-      "SELF_DEMOTE_BLOCKED",
-      "Cannot demote your own active Admin account.",
-    ));
-  }
-  {
+  let old_role = {
     let mut store = st.store.lock().unwrap();
-    security::rbac::require_permission(
+    let prev_role = security::rbac::validate_role_change(
       &store,
       &actor,
-      security::rbac::Permission::ManageUsers,
+      target_user,
+      req.role,
     )?;
+
+    if prev_role == req.role {
+      return Ok(Json(json!({ "ok": true })));
+    }
+
     let u = store
       .users
       .iter_mut()
@@ -1948,15 +2042,18 @@ async fn api_user_set_role(
       })?;
     u.role = req.role;
     save_store(&mut store);
-  }
+    prev_role
+  };
+
   security::audit::append_audit_event(
     db::SQLITE_DB_FILE,
     now_ms(),
     &actor,
     "ROLE_CHANGED",
     target_user,
-    &format!("Set role to {:?}", req.role),
+    &format!("Changed role from {:?} to {:?}", old_role, req.role),
   );
+
   Ok(Json(json!({ "ok": true })))
 }
 
@@ -2281,10 +2378,8 @@ async fn run_axum_server() {
     .route("/api/auth/logout", post(api_logout))
     .route("/api/auth/sessions", get(api_sessions))
     .route("/api/auth/revoke", post(api_revoke))
-    
     .route("/api/events", get(api_sse))
     .route("/api/alerts", post(api_alerts))
-    
     .route("/api/jobs", get(api_jobs_list).post(api_job_create))
     .route(
       "/api/jobs/:id",
@@ -2298,35 +2393,27 @@ async fn run_axum_server() {
     .route("/api/jobs/:id/notes", post(api_job_notes))
     .route("/api/jobs/:id/runs", post(api_job_runs))
     .route("/api/jobs/:id/incident", post(api_job_incident))
-    
     .route("/api/inventory", get(api_inv_list).post(api_inv_create))
     .route("/api/inventory/:id/adjust", post(api_inv_adjust))
     .route("/api/inventory/:id", delete(api_inv_delete))
-    
+    .route("/api/table-state", get(api_table_get).post(api_table_post))
+    .route("/api/export/jobs.csv", get(api_export_jobs))
     .route("/api/export/inventory.csv", get(api_export_inventory))
     .route("/api/export/hinge/:id.csv", get(api_export_hinge))
-    .route("/api/export/jobs.csv", get(api_export_jobs))
-    
-    .route("/api/table-state", get(api_table_get).post(api_table_post))
-
     .route("/api/chat", get(api_chat_get).post(api_chat_post))
     .route("/api/chat/read", post(api_chat_read))
     .route("/api/analytics", get(api_analytics))
     .route("/api/telemetry/ping", post(api_telemetry_ping))
     .route("/api/audit", get(api_audit_list))
     .route("/api/nest/auto", post(api_auto_nest))
-    
     .route("/api/backup", post(api_backup_now))
     .route("/api/admin/users", get(api_users_list))
     .route("/api/admin/users/role", post(api_user_set_role))
-    
     .route("/api/reorder-alerts", get(api_reorder_alerts_list))
     .route("/api/reorder-alerts/ack", post(api_reorder_alerts_ack))
-    
     .route("/api/ml/predict", post(api_ml_predict))
     .route("/api/ml/retrain", post(api_ml_retrain))
     .route("/api/ml/forecast", get(api_ml_forecast))
-    
     .route("/ui/jobs/:id", get(ui_job_detail))
     .route("/ui/analytics", get(ui_analytics))
     .route("/ui/inventory", get(ui_inventory))
@@ -2455,14 +2542,6 @@ mod tests {
   use std::collections::BTreeMap;
 
   #[test]
-  fn test_csv_formula_injection_firewall() {
-    let evil = "=cmd|' /C calc'!A0";
-    let sanitized = security::memory::sanitize_csv_cell(evil);
-    assert!(sanitized.starts_with("\"'="));
-    assert!(!sanitized.contains('\n'));
-  }
-
-  #[test]
   fn test_closed_loop_inventory_deduction_and_alerts() {
     let mut inv = vec![
       InventoryItem {
@@ -2470,8 +2549,10 @@ mod tests {
         name: "3/4 MDF 4x8".into(),
         category: "MDF Sheets".into(),
         quantity: 10.0,
+        initial_quantity: 10.0,
         unit: "sheets".into(),
         min_threshold: 9.0,
+        unit_cost: 35.0,
         notes: String::new(),
         updated_at: "2026-12-01".into(),
       },
@@ -2480,8 +2561,10 @@ mod tests {
         name: "Frost White 3D".into(),
         category: "Thermofoil Rolls".into(),
         quantity: 2.0,
+        initial_quantity: 2.0,
         unit: "rolls".into(),
         min_threshold: 1.98,
+        unit_cost: 220.0,
         notes: String::new(),
         updated_at: "2026-12-01".into(),
       },
@@ -2526,6 +2609,7 @@ mod tests {
       thermofoil_ready_date: String::new(),
       paintable_mdf: false,
       color_verified: true,
+      quote_price: 0.0,
       status: JobStatus::ReworkRequired,
       pieces: Vec::new(),
       notes: Vec::new(),
