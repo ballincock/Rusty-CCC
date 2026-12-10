@@ -1741,7 +1741,7 @@ async fn ui_analytics(
     .timeout(std::time::Duration::from_secs(2))
     .build()
     .unwrap();
-  let fc_url = "http://127.0.0";
+  let fc_url = "http://127.0.0.1:5001/forecast";
   let fc_val = match client
     .get(fc_url)
     .header("X-Internal-Token", ml_internal_token())
@@ -1996,7 +1996,7 @@ async fn ui_admin(
     .build()
   {
     match client
-      .get("http://127.0.0.1:5001")
+      .get("http://127.0.0.1:5001/health/audit-digest")
       .header("X-Internal-Token", ml_internal_token())
       .send()
       .await
@@ -2383,7 +2383,7 @@ async fn api_ml_retrain(
     .build()
     .unwrap();
   match client
-    .post("http://127.0.0")
+    .post("http://127.0.0.1:5001/retrain")
     .header("X-Internal-Token", ml_internal_token())
     .send()
     .await
@@ -2420,7 +2420,7 @@ async fn api_ml_forecast(
     .build()
     .unwrap();
   match client
-    .get("http://127.0.0")
+    .get("http://127.0.0.1:5001/forecast")
     .header("X-Internal-Token", ml_internal_token())
     .send()
     .await
@@ -2453,9 +2453,8 @@ async fn api_job_traveler_pdf(
     .timeout(std::time::Duration::from_secs(6))
     .build()
     .unwrap();
-  let url = format!("http://127.0.0{}", id);
   match client
-    .get(&url)
+    .get("http://127.0.0.1:5001/traveler")
     .header("X-Internal-Token", ml_internal_token())
     .send()
     .await
@@ -2502,7 +2501,7 @@ async fn api_health_digest(
     .build()
     .unwrap();
   match client
-    .get("http://127.0.0")
+    .get("http://127.0.0.1:5001/health/audit-digest")
     .header("X-Internal-Token", ml_internal_token())
     .send()
     .await
