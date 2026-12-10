@@ -5,6 +5,11 @@ from pydantic import BaseModel
 import hmac
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fpdf import FPDF
+
+
+def _pdf_safe(txt) -> str:
+    return str(txt or "").encode("latin-1", "replace").decode("latin-1")
 
 INTERNAL_TOKEN = os.environ.get("THERMO_ML_TOKEN", "")
 
@@ -300,4 +305,103 @@ def inventory_and_demand_forecast():
             "base_shop_days": stats.get("base_shop_days", 2.0),
             "lead_samples": stats.get("lead_samples", 0),
         }
+    }
+
+@app.get("/traveler/{job_id}")
+def job_traveler_pdf(job_id: int):
+    store = read_store()
+    job = next((j for j in store.get("jobs", []) if j.get("id") == job_id), None)
+    if not job:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.cell(0, 10, _pdf_safe(f"THERMO.TS JOB TRAVELER - #{job.get('job_number', '')}"), ln=True)
+    pdf.set_font("Helvetica", "", 11)
+    ver_lbl = "Verified" if job.get("color_verified") else "UNVERIFIED"
+    pdf.cell(
+        0,
+        7,
+        _pdf_safe(
+            f"Job: {job.get('job_name', '')} | Color: {ver_lbl} | Install: {job.get('installation_date') or 'N/A'} | Ready: {job.get('thermofoil_ready_date') or 'N/A'}"
+        ),
+        ln=True,
+    )
+    pdf.ln(4)
+
+    pdf.set_font("Helvetica", "B", 10)
+    headers = [(28, "W x H"), (14, "Qty"), (48, "Color"), (34, "Part Type"), (20, "Slab"), (46, "Handle / Grain")]
+    for w, label in headers:
+        pdf.cell(w, 8, label, border=1)
+    pdf.ln()
+
+    pdf.set_font("Helvetica", "", 10)
+    total_pcs = 0
+    total_sqft = 0.0
+    for p in job.get("pieces", []):
+        w_in = float(p.get("width", 0))
+        h_in = float(p.get("height", 0))
+        qty = int(p.get("quantity", 0))
+        total_pcs += qty
+        total_sqft += ((w_in * h_in) / 144.0) * qty
+        dims = f'{w_in}" x {h_in}"'
+        slab = "Yes" if p.get("is_slab") else "No"
+        grain = " (V-Grain)" if p.get("vertical_grain") else (" (Grain)" if p.get("lock_grain") else "")
+        handle = f"{p.get('handle_position', 'None')}{grain}"
+
+        pdf.cell(28, 7, _pdf_safe(dims), border=1)
+        pdf.cell(14, 7, str(qty), border=1)
+        pdf.cell(48, 7, _pdf_safe(p.get("color", ""))[:24], border=1)
+        pdf.cell(34, 7, _pdf_safe(p.get("part_type", ""))[:17], border=1)
+        pdf.cell(20, 7, slab, border=1)
+        pdf.cell(46, 7, _pdf_safe(handle)[:23], border=1)
+        pdf.ln()
+
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.cell(0, 7, f"Total Pieces: {total_pcs}   |   Total Area: {total_sqft:.2f} sq ft", ln=True)
+
+    notes = job.get("notes", [])
+    if notes:
+        pdf.ln(3)
+        pdf.cell(0, 7, "Shop Notes:", ln=True)
+        pdf.set_font("Helvetica", "", 9.5)
+        for n in notes[-8:]:
+            pdf.multi_cell(0, 6, _pdf_safe(f"- [{n.get('created_at', '')}] {n.get('note_text', '')}"))
+
+    return Response(content=bytes(pdf.output()), media_type="application/pdf")
+
+
+@app.get("/health/audit-digest")
+def workshop_health_digest():
+    store = read_store()
+    jobs = store.get("jobs", [])
+    inventory = store.get("inventory", [])
+    findings = []
+
+    for j in jobs:
+        if j.get("status") not in ("active", "rework_required", None):
+            continue
+        jnum = j.get("job_number", "?")
+        jname = j.get("job_name", "")
+        if not j.get("color_verified", False):
+            findings.append({"severity": "high", "code": "UNVERIFIED_COLOR", "msg": f"Job #{jnum} ({jname}) is open with unverified color."})
+        days = calc_turnaround_days(j.get("thermofoil_ready_date", ""), j.get("installation_date", ""))
+        if days is not None and days < 7:
+            findings.append({"severity": "warn", "code": "TIGHT_TURNAROUND", "msg": f"Job #{jnum} ({jname}) has only {days} day(s) before install."})
+        quote = float(j.get("quote_price", 0.0) or 0.0)
+        if quote <= 0.0:
+            findings.append({"severity": "info", "code": "MISSING_QUOTE", "msg": f"Job #{jnum} ({jname}) has no quote price set."})
+
+    for it in inventory:
+        qty = float(it.get("quantity", 0.0) or 0.0)
+        min_t = float(it.get("min_threshold", 0.0) or 0.0)
+        if qty <= min_t:
+            findings.append({"severity": "high", "code": "LOW_STOCK", "msg": f"Low stock: {it.get('name', '')} ({qty} {it.get('unit', '')} <= {min_t})."})
+
+    return {
+        "ok": True,
+        "issue_count": len(findings),
+        "findings": findings[:50],
     }
