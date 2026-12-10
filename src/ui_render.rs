@@ -793,8 +793,8 @@ pub fn render_hinge_jobs_html(
         ""
       };
       format!(
-        r##"<div class="card" style="cursor:pointer;border-color:{border_col}" onclick="selectHingeJob({id},'{num}')">
-          <strong>{name}</strong>{rework_badge}<br><small style="color:var(--gold)">#{num}</small>
+        r##"<div class="card" style="cursor:pointer;border-color:{border_col}" data-job-num="{num}" onclick="selectHingeJob({id},this.dataset.jobNum)">          
+        <strong>{name}</strong>{rework_badge}<br><small style="color:var(--gold)">#{num}</small>
         </div>"##,
         border_col = border_col,
         id = j.id,
@@ -1057,7 +1057,7 @@ pub fn render_chat_html(
     };
     let esc_u = esc_html(uname);
     roster_html.push_str(&format!(
-      r##"<button class="{}" style="padding:3px 9px;font-size:11px;" onclick="selectChatPeer('{}')"><span style="color:{};">●</span> {}{}</button>"##,
+      r##"<button class="{}" style="padding:3px 9px;font-size:11px;" data-peer="{}" onclick="selectChatPeer(this.dataset.peer)"><span style="color:{};">●</span> {}{}</button>"##,
       cls, esc_u, dot_col, esc_u, u_dot
     ));
   }
@@ -1230,8 +1230,7 @@ pub fn render_admin_html(
       format!(
         r##"<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid #232734;font-size:13px;">
           <div><strong>{u}</strong> <span style="color:#888;font-size:11px;">(Joined {joined})</span></div>
-          <select onchange="setOperatorRole('{u}', this.value)" style="background:#14161c;color:#fff;border:1px solid #4a5060;border-radius:5px;padding:4px 8px;">
-            <option value="operator" {op_sel}>Operator</option>
+            <select data-user="{u}" onchange="setOperatorRole(this.dataset.user, this.value)" style="background:#14161c;color:#fff;border:1px solid #4a5060;border-radius:5px;padding:4px 8px;">            <option value="operator" {op_sel}>Operator</option>
             <option value="lead" {ld_sel}>Lead</option>
             <option value="admin" {ad_sel}>Admin</option>
           </select>
