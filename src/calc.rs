@@ -892,6 +892,10 @@ fn snap_quarter(v: f64) -> f64 {
   (v * 4.0).round() / 4.0
 }
 
+fn ceil_quarter(v: f64) -> f64 {
+  ((v * 4.0) - 1e-6).ceil() / 4.0
+}
+
 fn bed_spot_valid(
   placed: &[NestedPartDto],
   x: f64,
@@ -943,27 +947,29 @@ fn find_bed_spot(
   let max_x = BED_W - BED_BORDER - w + 0.001;
   let max_y = BED_H - BED_BORDER - h + 0.001;
 
-  let mut y = BED_BORDER;
+  let mut y = snap_quarter(BED_BORDER);
   while y <= max_y {
-    let mut x = BED_BORDER;
+    let mut x = snap_quarter(BED_BORDER);
     while x <= max_x {
+      let sx = snap_quarter(x);
+      let sy = snap_quarter(y);
+
       if let Some(blocker) = placed.iter().find(|o| {
-        x < o.x + o.w + PART_GAP - 0.001
-          && x + w + PART_GAP - 0.001 > o.x
-          && y < o.y + o.h + PART_GAP - 0.001
-          && y + h + PART_GAP - 0.001 > o.y
+        sx < o.x + o.w + PART_GAP - 0.001
+          && sx + w + PART_GAP - 0.001 > o.x
+          && sy < o.y + o.h + PART_GAP - 0.001
+          && sy + h + PART_GAP - 0.001 > o.y
       }) {
-        let next_x =
-          snap_quarter((blocker.x + blocker.w + PART_GAP) * 4.0 / 4.0);
-        x = if next_x > x + GRID_STEP {
+        let next_x = ceil_quarter(blocker.x + blocker.w + PART_GAP);
+        x = if next_x > sx + GRID_STEP {
           next_x
         } else {
-          snap_quarter(x + GRID_STEP)
+          snap_quarter(sx + GRID_STEP)
         };
-      } else if bed_spot_valid(placed, x, y, w, h) {
-        return Some((snap_quarter(x), snap_quarter(y)));
+      } else if bed_spot_valid(placed, sx, sy, w, h) {
+        return Some((sx, sy));
       } else {
-        x = snap_quarter(x + GRID_STEP);
+        x = snap_quarter(sx + GRID_STEP);
       }
     }
     y = snap_quarter(y + GRID_STEP);
