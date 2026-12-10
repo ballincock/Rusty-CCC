@@ -85,7 +85,6 @@ pub fn sanitize_csv_cell(raw: &str) -> String {
 
 pub fn finalize_csv_buffer(mut csv: String) -> Result<String, &'static str> {
   if csv.len() > MAX_CSV_EXPORT_BYTES {
-    // Ensure truncation lands on a valid UTF-8 character boundary
     let mut end = MAX_CSV_EXPORT_BYTES;
     while end > 0 && !csv.is_char_boundary(end) {
       end -= 1;
@@ -157,6 +156,9 @@ pub fn compact_thermo_store(
   store.run_logs.shrink_to_fit();
   store.incidents.shrink_to_fit();
   store.alerts.shrink_to_fit();
+  if store.live_table_json.len() > MAX_TABLE_STATE_BYTES {
+    store.live_table_json = r#"{"tables":[],"lockedColor":null}"#.to_string();
+  }
   store.live_table_json.shrink_to_fit();
   Ok(())
 }
