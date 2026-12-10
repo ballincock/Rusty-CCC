@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::{fs, sync::Mutex};
+use std::{fmt, fs, sync::Mutex};
+use zeroize::Zeroize;
 
 #[derive(
   Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default,
@@ -31,17 +32,22 @@ impl JobStatus {
     matches!(self, JobStatus::Active | JobStatus::ReworkRequired)
   }
 
-  pub fn from_filter(s: &str) -> Self {
+  pub fn try_from_filter(s: &str) -> Option<Self> {
     match s.trim().to_ascii_lowercase().as_str() {
-      "completed" => JobStatus::Completed,
-      "archived" => JobStatus::Archived,
-      "rework_required" => JobStatus::ReworkRequired,
-      _ => JobStatus::Active,
+      "active" => Some(JobStatus::Active),
+      "rework_required" => Some(JobStatus::ReworkRequired),
+      "completed" => Some(JobStatus::Completed),
+      "archived" => Some(JobStatus::Archived),
+      _ => None,
     }
+  }
+
+  pub fn from_filter(s: &str) -> Self {
+    Self::try_from_filter(s).unwrap_or(JobStatus::Active)
   }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShopAlert {
   pub id: i64,
   pub item_id: i64,
@@ -83,7 +89,30 @@ pub struct UserAccount {
   pub role: UserRole,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+impl fmt::Debug for UserAccount {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("UserAccount")
+      .field("id", &self.id)
+      .field("username", &self.username)
+      .field("role", &self.role)
+      .field("created_at", &self.created_at)
+      .field("secrets", &"[REDACTED]")
+      .finish()
+  }
+}
+
+impl Drop for UserAccount {
+  fn drop(&mut self) {
+    self.salt_hex.zeroize();
+    self.pass_hash_hex.zeroize();
+    if let Some(pin) = &mut self.pin_hash_hex {
+      pin.zeroize();
+    }
+    self.recovery_code_hash.zeroize();
+  }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PieceRecord {
   pub id: i64,
   pub width: f64,
@@ -110,7 +139,21 @@ pub struct PieceRecord {
   pub lock_grain: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+impl PieceRecord {
+  pub fn area_sqft(&self) -> f64 {
+    (self.width * self.height) / 144.0
+  }
+
+  pub fn remaining_qty(&self) -> i64 {
+    (self.quantity - self.completed_qty).max(0)
+  }
+
+  pub fn is_complete(&self) -> bool {
+    self.completed_qty >= self.quantity
+  }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NoteRecord {
   pub id: i64,
   pub note_text: String,
@@ -119,7 +162,7 @@ pub struct NoteRecord {
   pub author: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JobRecord {
   pub id: i64,
   pub job_name: String,
@@ -144,7 +187,21 @@ pub struct JobRecord {
   pub notes: Vec<NoteRecord>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+impl JobRecord {
+  pub fn total_sqft(&self) -> f64 {
+    self
+      .pieces
+      .iter()
+      .map(|p| p.area_sqft() * (p.quantity.max(0) as f64))
+      .sum()
+  }
+
+  pub fn remaining_pieces(&self) -> i64 {
+    self.pieces.iter().map(|p| p.remaining_qty()).sum()
+  }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InventoryItem {
   pub id: i64,
   pub name: String,
@@ -161,17 +218,31 @@ pub struct InventoryItem {
   pub updated_at: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+impl InventoryItem {
+  pub fn is_low_stock(&self) -> bool {
+    self.quantity <= self.min_threshold
+  }
+
+  pub fn line_value(&self) -> f64 {
+    if !self.quantity.is_finite() || !self.unit_cost.is_finite() {
+      return 0.0;
+    }
+    (self.quantity * self.unit_cost).max(0.0)
+  }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
   pub id: i64,
   pub username: String,
   pub recipient: String,
   pub message: String,
   pub created_at: String,
+  #[serde(default)]
   pub seen_by: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunLogEntry {
   pub id: i64,
   pub job_id: i64,
@@ -187,7 +258,7 @@ pub struct RunLogEntry {
   pub material_cost: f64,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IncidentLogEntry {
   pub id: i64,
   pub job_id: i64,
@@ -202,13 +273,22 @@ pub struct IncidentLogEntry {
   pub reported_by: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+fn default_live_table_json() -> String {
+  r#"{"tables":[],"lockedColor":null}"#.to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThermoStore {
   pub next_id: i64,
+  #[serde(default)]
   pub users: Vec<UserAccount>,
+  #[serde(default)]
   pub jobs: Vec<JobRecord>,
+  #[serde(default)]
   pub inventory: Vec<InventoryItem>,
+  #[serde(default)]
   pub chat: Vec<ChatMessage>,
+  #[serde(default = "default_live_table_json")]
   pub live_table_json: String,
   #[serde(default)]
   pub run_logs: Vec<RunLogEntry>,
@@ -216,6 +296,30 @@ pub struct ThermoStore {
   pub incidents: Vec<IncidentLogEntry>,
   #[serde(default)]
   pub alerts: Vec<ShopAlert>,
+}
+
+impl ThermoStore {
+  pub fn alloc_id(&mut self) -> i64 {
+    let max_existing = self
+      .users
+      .iter()
+      .map(|u| u.id)
+      .chain(self.jobs.iter().map(|j| j.id))
+      .chain(self.inventory.iter().map(|i| i.id))
+      .chain(self.chat.iter().map(|c| c.id))
+      .chain(self.run_logs.iter().map(|r| r.id))
+      .chain(self.incidents.iter().map(|inc| inc.id))
+      .chain(self.alerts.iter().map(|a| a.id))
+      .max()
+      .unwrap_or(0);
+
+    if self.next_id <= max_existing {
+      self.next_id = max_existing + 1;
+    }
+    let assigned = self.next_id;
+    self.next_id += 1;
+    assigned
+  }
 }
 
 impl Default for ThermoStore {
@@ -226,7 +330,7 @@ impl Default for ThermoStore {
       jobs: Vec::new(),
       inventory: Vec::new(),
       chat: Vec::new(),
-      live_table_json: r#"{"tables":[],"lockedColor":null}"#.to_string(),
+      live_table_json: default_live_table_json(),
       run_logs: Vec::new(),
       incidents: Vec::new(),
       alerts: Vec::new(),
@@ -239,30 +343,32 @@ const LEGACY_JSON_FILE: &str = "thermo_rs_data.json";
 
 fn open_wal_db() -> rusqlite::Result<rusqlite::Connection> {
   let conn = rusqlite::Connection::open(SQLITE_DB_FILE)?;
+  conn.busy_timeout(std::time::Duration::from_millis(3000))?;
   conn.execute_batch(
     "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = FULL;
-         PRAGMA foreign_keys = ON;
-         CREATE TABLE IF NOT EXISTS store_snapshot (
-             id INTEGER PRIMARY KEY CHECK (id = 1),
-             payload_json TEXT NOT NULL,
-             updated_at_ms INTEGER NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS jobs_index (
-             id INTEGER PRIMARY KEY,
-             job_number TEXT NOT NULL,
-             job_name TEXT NOT NULL,
-             status TEXT NOT NULL,
-             total_pcs INTEGER NOT NULL,
-             done_pcs INTEGER NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS inventory_index (
-             id INTEGER PRIMARY KEY,
-             name TEXT NOT NULL,
-             category TEXT NOT NULL,
-             quantity REAL NOT NULL,
-             min_threshold REAL NOT NULL
-         );",
+     PRAGMA synchronous = FULL;
+     PRAGMA foreign_keys = ON;
+     PRAGMA temp_store = MEMORY;
+     CREATE TABLE IF NOT EXISTS store_snapshot (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         payload_json TEXT NOT NULL,
+         updated_at_ms INTEGER NOT NULL
+     );
+     CREATE TABLE IF NOT EXISTS jobs_index (
+         id INTEGER PRIMARY KEY,
+         job_number TEXT NOT NULL,
+         job_name TEXT NOT NULL,
+         status TEXT NOT NULL,
+         total_pcs INTEGER NOT NULL,
+         done_pcs INTEGER NOT NULL
+     );
+     CREATE TABLE IF NOT EXISTS inventory_index (
+         id INTEGER PRIMARY KEY,
+         name TEXT NOT NULL,
+         category TEXT NOT NULL,
+         quantity REAL NOT NULL,
+         min_threshold REAL NOT NULL
+     );",
   )?;
   let _ = crate::security::audit::init_audit_table(&conn);
   harden_store_acl(SQLITE_DB_FILE);
@@ -276,9 +382,6 @@ pub fn load_store() -> Mutex<ThermoStore> {
       [],
       |row| row.get::<_, String>(0),
     ) {
-      if let Ok(parsed) = serde_json::from_str::<ThermoStore>(&json_str) {
-        return Mutex::new(parsed);
-      }
       if let Ok(mut parsed) = serde_json::from_str::<ThermoStore>(&json_str) {
         if !parsed.users.is_empty()
           && !parsed.users.iter().any(|u| u.role == UserRole::Admin)
@@ -287,6 +390,8 @@ pub fn load_store() -> Mutex<ThermoStore> {
           save_store(&mut parsed);
         }
         return Mutex::new(parsed);
+      } else {
+        eprintln!("[DB ERROR] Failed to deserialize store_snapshot JSON!");
       }
     }
   }
@@ -299,51 +404,97 @@ pub fn load_store() -> Mutex<ThermoStore> {
   Mutex::new(migrated)
 }
 
-pub fn save_store(store: &mut ThermoStore) {
-  let _ = crate::security::memory::compact_thermo_store(store);
-  let Ok(json_str) = serde_json::to_string(store) else {
-    return;
-  };
-  let Ok(mut conn) = open_wal_db() else { return };
+fn try_save_store(store: &mut ThermoStore) -> Result<(), String> {
+  crate::security::memory::compact_thermo_store(store)
+    .map_err(|e| format!("Store compaction limit: {}", e))?;
 
+  let json_str = serde_json::to_string(store)
+    .map_err(|e| format!("JSON serialize error: {}", e))?;
+
+  let mut conn = open_wal_db().map_err(|e| format!("DB open error: {}", e))?;
   let now = std::time::SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
     .unwrap_or_default()
     .as_millis() as i64;
 
-  let Ok(tx) = conn.transaction() else { return };
-  let _ = tx.execute(
-        "INSERT INTO store_snapshot (id, payload_json, updated_at_ms)
-         VALUES (1, ?1, ?2)
-         ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at_ms = excluded.updated_at_ms",
-        rusqlite::params![json_str, now],
-    );
+  let tx = conn
+    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+    .map_err(|e| format!("TX start error: {}", e))?;
 
-  let _ = tx.execute("DELETE FROM jobs_index", []);
-  for j in &store.jobs {
-    let total_pcs: i64 = j.pieces.iter().map(|p| p.quantity).sum();
-    let done_pcs: i64 = j.pieces.iter().map(|p| p.completed_qty).sum();
-    let st_str = format!("{:?}", j.status);
-    let _ = tx.execute(
-            "INSERT INTO jobs_index (id, job_number, job_name, status, total_pcs, done_pcs)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![j.id, j.job_number, j.job_name, st_str, total_pcs, done_pcs],
-        );
+  tx.execute(
+    "INSERT INTO store_snapshot (id, payload_json, updated_at_ms)
+     VALUES (1, ?1, ?2)
+     ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at_ms = excluded.updated_at_ms",
+    rusqlite::params![json_str, now],
+  )
+  .map_err(|e| format!("Snapshot upsert error: {}", e))?;
+
+  tx.execute("DELETE FROM jobs_index", [])
+    .map_err(|e| format!("jobs_index clear error: {}", e))?;
+  {
+    let mut stmt = tx
+      .prepare(
+        "INSERT INTO jobs_index (id, job_number, job_name, status, total_pcs, done_pcs)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      )
+      .map_err(|e| format!("jobs_index prepare error: {}", e))?;
+    for j in &store.jobs {
+      let total_pcs: i64 = j.pieces.iter().map(|p| p.quantity).sum();
+      let done_pcs: i64 = j.pieces.iter().map(|p| p.completed_qty).sum();
+      let st_str = format!("{:?}", j.status);
+      stmt
+        .execute(rusqlite::params![
+          j.id,
+          j.job_number,
+          j.job_name,
+          st_str,
+          total_pcs,
+          done_pcs
+        ])
+        .map_err(|e| format!("jobs_index insert error: {}", e))?;
+    }
   }
 
-  let _ = tx.execute("DELETE FROM inventory_index", []);
-  for it in &store.inventory {
-    let _ = tx.execute(
-            "INSERT INTO inventory_index (id, name, category, quantity, min_threshold)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![it.id, it.name, it.category, it.quantity, it.min_threshold],
-        );
+  tx.execute("DELETE FROM inventory_index", [])
+    .map_err(|e| format!("inventory_index clear error: {}", e))?;
+  {
+    let mut stmt = tx
+      .prepare(
+        "INSERT INTO inventory_index (id, name, category, quantity, min_threshold)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+      )
+      .map_err(|e| format!("inventory_index prepare error: {}", e))?;
+    for it in &store.inventory {
+      stmt
+        .execute(rusqlite::params![
+          it.id,
+          it.name,
+          it.category,
+          it.quantity,
+          it.min_threshold
+        ])
+        .map_err(|e| format!("inventory_index insert error: {}", e))?;
+    }
   }
 
-  let _ = tx.commit();
+  tx.commit().map_err(|e| format!("TX commit error: {}", e))?;
+  harden_store_acl(SQLITE_DB_FILE);
+  Ok(())
+}
+
+pub fn save_store(store: &mut ThermoStore) {
+  if let Err(e) = try_save_store(store) {
+    eprintln!("[DB SAVE ERROR] {}", e);
+  }
 }
 
 pub fn harden_store_acl(path: &str) {
+  let targets = [
+    path.to_string(),
+    format!("{}-wal", path),
+    format!("{}-shm", path),
+  ];
+
   #[cfg(windows)]
   {
     if let Ok(user) = std::env::var("USERNAME") {
@@ -355,29 +506,43 @@ pub fn harden_store_acl(path: &str) {
         .collect();
       if !clean_user.is_empty() {
         let grant = format!("{}:F", clean_user);
-        let _ = std::process::Command::new("icacls")
-          .args([path, "/inheritance:r", "/grant:r", &grant])
-          .creation_flags(0x08000000)
-          .output();
+        for t in &targets {
+          if std::path::Path::new(t).exists() {
+            let _ = std::process::Command::new("icacls")
+              .args([t, "/inheritance:r", "/grant:r", &grant])
+              .creation_flags(0x08000000)
+              .output();
+          }
+        }
       }
     }
   }
   #[cfg(unix)]
   {
     use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    for t in &targets {
+      if std::path::Path::new(t).exists() {
+        let _ = fs::set_permissions(t, fs::Permissions::from_mode(0o600));
+      }
+    }
   }
 }
 
 pub fn create_hot_backup() -> Result<String, String> {
-  let _ = fs::create_dir_all("backups");
+  fs::create_dir_all("backups")
+    .map_err(|e| format!("Backup dir error: {}", e))?;
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions("backups", fs::Permissions::from_mode(0o700));
+  }
+
   let date_tag = chrono::Local::now().format("%Y-%m-%d_%H%M%S").to_string();
   let dest = format!("backups/thermo_{}.db", date_tag);
 
   let conn = open_wal_db().map_err(|e| format!("DB open failed: {}", e))?;
-  let sql = format!("VACUUM INTO '{}'", dest.replace('\'', "''"));
   conn
-    .execute(&sql, [])
+    .execute("VACUUM INTO ?1", rusqlite::params![&dest])
     .map_err(|e| format!("VACUUM INTO failed: {}", e))?;
 
   harden_store_acl(&dest);
