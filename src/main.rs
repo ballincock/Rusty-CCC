@@ -1248,23 +1248,47 @@ async fn api_table_get(
     .into_response()
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TableStatePayload {
+  #[serde(default)]
+  tables: Vec<calc::NestedBedDto>,
+  #[serde(default, rename = "lockedColor")]
+  locked_color: Option<String>,
+}
+
 async fn api_table_post(
   State(st): State<Arc<AppState>>,
   headers: HeaderMap,
   body: String,
 ) -> impl IntoResponse {
-  if require_user(&st, &headers, None).is_err() {
+  let Ok((_, actor)) = require_user(&st, &headers, None) else {
     return StatusCode::UNAUTHORIZED.into_response();
-  }
+  };
   if body.len() > security::memory::MAX_TABLE_STATE_BYTES {
     return StatusCode::PAYLOAD_TOO_LARGE.into_response();
   }
-  if serde_json::from_str::<serde_json::Value>(&body).is_err() {
+  let Ok(parsed) = serde_json::from_str::<TableStatePayload>(&body) else {
+    return StatusCode::BAD_REQUEST.into_response();
+  };
+  if parsed.tables.len() > 50
+    || parsed.tables.iter().any(|b| b.placed.len() > 250)
+  {
     return StatusCode::BAD_REQUEST.into_response();
   }
+  let Ok(canonical) = serde_json::to_string(&parsed) else {
+    return StatusCode::BAD_REQUEST.into_response();
+  };
+
   {
     let mut store = st.store.lock().unwrap();
-    store.live_table_json = body;
+    if let Err(err) = security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::OperateFloor,
+    ) {
+      return err.into_response();
+    }
+    store.live_table_json = canonical;
   }
   st.store_dirty.store(true, Ordering::Release);
   broadcast_event(&st.tx, "table", None);
@@ -1717,8 +1741,13 @@ async fn ui_analytics(
     .timeout(std::time::Duration::from_secs(2))
     .build()
     .unwrap();
-  let fc_url = format!("http://{}:{}/forecast", "127.0.0.1", 5001);
-  let fc_val = match client.get(&fc_url).send().await {
+  let fc_url = "http://127.0.0";
+  let fc_val = match client
+    .get(fc_url)
+    .header("X-Internal-Token", ml_internal_token())
+    .send()
+    .await
+  {
     Ok(r) => r.json::<serde_json::Value>().await.ok(),
     Err(_) => None,
   };
@@ -2158,15 +2187,55 @@ async fn api_backup_now(
 async fn security_headers_mw(
   req: axum::extract::Request,
   next: axum::middleware::Next,
-) -> impl IntoResponse {
+) -> axum::response::Response {
+  let method = req.method().clone();
+  let is_mutating = matches!(
+    method,
+    axum::http::Method::POST
+      | axum::http::Method::PUT
+      | axum::http::Method::PATCH
+      | axum::http::Method::DELETE
+  );
+
+  if is_mutating {
+    let xrw = req
+      .headers()
+      .get("x-requested-with")
+      .and_then(|v| v.to_str().ok())
+      .unwrap_or("");
+    if xrw != "ThermoTS" {
+      return (
+        StatusCode::FORBIDDEN,
+        Json(json!({ "code": "CSRF_HEADER_MISSING", "error": "Blocked cross-origin or non-browser mutation." })),
+      )
+        .into_response();
+    }
+
+    if let Some(origin) = req
+      .headers()
+      .get(header::ORIGIN)
+      .and_then(|v| v.to_str().ok())
+    {
+      let allowed_origin =
+        origin == "http://127.0.0.1:3000" || origin == "http://localhost:3000";
+      if !allowed_origin {
+        return (
+          StatusCode::FORBIDDEN,
+          Json(json!({ "code": "CSRF_ORIGIN_BLOCKED", "error": "Cross-origin request blocked." })),
+        )
+          .into_response();
+      }
+    }
+  }
+
   let mut res = next.run(req).await;
   let h = res.headers_mut();
   h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        header::HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
-        ),
-    );
+    header::CONTENT_SECURITY_POLICY,
+    header::HeaderValue::from_static(
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    ),
+  );
   h.insert(
     header::X_CONTENT_TYPE_OPTIONS,
     header::HeaderValue::from_static("nosniff"),
@@ -2178,6 +2247,16 @@ async fn security_headers_mw(
   h.insert(
     header::REFERRER_POLICY,
     header::HeaderValue::from_static("no-referrer"),
+  );
+  h.insert(
+    header::HeaderName::from_static("permissions-policy"),
+    header::HeaderValue::from_static(
+      "camera=(), microphone=(), geolocation=(), payment=()",
+    ),
+  );
+  h.insert(
+    header::HeaderName::from_static("cross-origin-opener-policy"),
+    header::HeaderValue::from_static("same-origin"),
   );
   res
 }
@@ -2238,6 +2317,7 @@ async fn api_ml_predict(
     .unwrap();
   match client
     .post("http://127.0.0.1:5001/predict")
+    .header("X-Internal-Token", ml_internal_token())
     .json(&payload)
     .send()
     .await
@@ -2262,19 +2342,33 @@ async fn api_ml_retrain(
   State(st): State<Arc<AppState>>,
   headers: HeaderMap,
 ) -> impl IntoResponse {
-  if require_user(&st, &headers, None).is_err() {
+  let Ok((_, actor)) = require_user(&st, &headers, None) else {
     return (
       StatusCode::UNAUTHORIZED,
       Json(json!({ "error": "Unauthorized" })),
     )
       .into_response();
+  };
+  {
+    let store = st.store.lock().unwrap();
+    if let Err(err) = security::rbac::require_permission(
+      &store,
+      &actor,
+      security::rbac::Permission::OperateFloor,
+    ) {
+      return err.into_response();
+    }
   }
   let client = reqwest::Client::builder()
     .timeout(std::time::Duration::from_secs(15))
     .build()
     .unwrap();
-  let url = format!("http://{}:{}/retrain", "127.0.0.1", 5001);
-  match client.post(&url).send().await {
+  match client
+    .post("http://127.0.0")
+    .header("X-Internal-Token", ml_internal_token())
+    .send()
+    .await
+  {
     Ok(r) => match r.json::<serde_json::Value>().await {
       Ok(data) => Json(data).into_response(),
       Err(_) => (
@@ -2306,8 +2400,12 @@ async fn api_ml_forecast(
     .timeout(std::time::Duration::from_secs(3))
     .build()
     .unwrap();
-  let url = format!("http://{}:{}/forecast", "127.0.0.1", 5001);
-  match client.get(&url).send().await {
+  match client
+    .get("http://127.0.0")
+    .header("X-Internal-Token", ml_internal_token())
+    .send()
+    .await
+  {
     Ok(r) => match r.json::<serde_json::Value>().await {
       Ok(data) => Json(data).into_response(),
       Err(_) => (
@@ -2426,14 +2524,26 @@ async fn run_axum_server() {
     .route("/ui/admin", get(ui_admin))
     .layer(axum::middleware::from_fn(security_headers_mw))
     .with_state(state);
-  if let Ok(listener) = tokio::net::TcpListener::bind("0.0.0.0:3000").await {
-    println!("Thermo.TS Rust Server running at http://0.0.0.0:3000");
+  let bind_addr = std::env::var("THERMO_BIND_ADDR")
+    .unwrap_or_else(|_| "127.0.0.1:3000".into());
+  if let Ok(listener) = tokio::net::TcpListener::bind(&bind_addr).await {
+    println!("Thermo.TS Rust Server running at http://{}", bind_addr);
     let _ = axum::serve(
       listener,
       app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await;
   }
+}
+
+fn ml_internal_token() -> &'static str {
+  static ML_TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+  ML_TOKEN.get_or_init(|| {
+    use rand::RngCore;
+    let mut buf = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut buf);
+    buf.iter().map(|b| format!("{:02x}", b)).collect()
+  })
 }
 
 fn spawn_ml_sidecar() -> Option<std::process::Child> {
@@ -2447,6 +2557,7 @@ fn spawn_ml_sidecar() -> Option<std::process::Child> {
   let log_file = std::fs::File::create(&log_path).ok()?;
 
   std::process::Command::new(&uvicorn)
+    .env("THERMO_ML_TOKEN", ml_internal_token())
     .args([
       "ml_service:app",
       "--app-dir",
