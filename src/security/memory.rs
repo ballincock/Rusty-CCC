@@ -85,6 +85,7 @@ pub fn sanitize_csv_cell(raw: &str) -> String {
 
 pub fn finalize_csv_buffer(mut csv: String) -> Result<String, &'static str> {
   if csv.len() > MAX_CSV_EXPORT_BYTES {
+    // Ensure truncation lands on a valid UTF-8 character boundary
     let mut end = MAX_CSV_EXPORT_BYTES;
     while end > 0 && !csv.is_char_boundary(end) {
       end -= 1;
