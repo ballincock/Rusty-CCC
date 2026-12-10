@@ -1,8 +1,20 @@
 import os, sys, json, time, sqlite3, subprocess, joblib
 from datetime import datetime
 import pandas as pd
-from fastapi import FastAPI
 from pydantic import BaseModel
+import hmac
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+INTERNAL_TOKEN = os.environ.get("THERMO_ML_TOKEN", "")
+
+@app.middleware("http")
+async def verify_internal_token(request: Request, call_next):
+    if INTERNAL_TOKEN:
+        supplied = request.headers.get("X-Internal-Token", "")
+        if not hmac.compare_digest(supplied, INTERNAL_TOKEN):
+            return JSONResponse(status_code=403, content={"error": "Forbidden: invalid internal token"})
+    return await call_next(request)
 
 app = FastAPI(title="Thermo ML Sidecar")
 BASE_DIR = os.path.dirname(__file__)
