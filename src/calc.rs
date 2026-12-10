@@ -1,7 +1,7 @@
 use crate::db::{InventoryItem, JobRecord, PieceRecord};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SupportBox {
   pub x: f64,
   pub y: f64,
@@ -11,7 +11,7 @@ pub struct SupportBox {
   pub male_nom: f64,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SupportVariant {
   #[serde(rename = "fAlongH")]
   pub f_along_h: bool,
@@ -20,7 +20,7 @@ pub struct SupportVariant {
   pub h: f64,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct PieceComputed {
   #[serde(flatten)]
   pub piece: PieceRecord,
@@ -30,7 +30,7 @@ pub struct PieceComputed {
   pub variants: Vec<SupportVariant>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct DrawerDrillRow {
   pub width: f64,
   pub height: f64,
@@ -43,28 +43,38 @@ pub struct DrawerDrillRow {
 }
 
 pub fn round_half(v: f64) -> f64 {
+  if !v.is_finite() {
+    return 0.5;
+  }
   ((v * 2.0).round() / 2.0).max(0.5)
 }
 
 pub fn sup_span(r: f64) -> f64 {
+  if !r.is_finite() {
+    return 2.0;
+  }
   (((r - 0.5) * 2.0).round() / 2.0).max(2.0)
 }
 
 pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
   let target = round_half(total);
   let lo = round_half(min_p).min(target);
-  let hi = round_half(max_p);
+  let hi = round_half(max_p).max(lo);
   let mut out: Vec<Vec<f64>> = Vec::new();
 
   if target >= lo - 1e-4 && target <= hi + 1e-4 {
     out.push(vec![target]);
   }
-  
+
   let half = round_half(target / 2.0);
   let mut a = half;
-  while a <= hi + 1e-4 {
+  while a <= hi + 1e-4 && out.len() < 16 {
     let b = round_half(target - a);
-    if b >= lo - 1e-4 && b <= hi + 1e-4 {
+    if a >= b - 1e-4
+      && b >= lo - 1e-4
+      && b <= hi + 1e-4
+      && ((a + b) - target).abs() < 1e-4
+    {
       let pair = vec![a, b];
       if !out.contains(&pair) {
         out.push(pair);
@@ -72,7 +82,7 @@ pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
     }
     a = round_half(a + 0.5);
   }
-  
+
   if out.is_empty() {
     let third = round_half(target / 3.0);
     let mut p1 = third;
@@ -81,7 +91,10 @@ pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
       let mut p2 = round_half(rem / 2.0);
       while p2 <= hi + 1e-4 && out.len() < 16 {
         let p3 = round_half(rem - p2);
-        if p3 >= lo - 1e-4 && p3 <= hi + 1e-4 {
+        if p3 >= lo - 1e-4
+          && p3 <= hi + 1e-4
+          && ((p1 + p2 + p3) - target).abs() < 1e-4
+        {
           let trip = vec![p1, p2, p3];
           if !out.contains(&trip) {
             out.push(trip);
@@ -100,17 +113,39 @@ pub fn exact_splits(total: f64, min_p: f64, max_p: f64) -> Vec<Vec<f64>> {
   out
 }
 
+#[cfg(test)]
+mod split_tests {
+  use super::*;
+
+  #[test]
+  fn splits_sum_to_exact_target() {
+    for splits in [
+      exact_splits(40.0, 2.0, 30.5),
+      exact_splits(72.0, 2.0, 30.5),
+      exact_splits(f64::NAN, 2.0, 30.5),
+    ] {
+      assert!(!splits.is_empty());
+      for s in splits {
+        let sum: f64 = s.iter().sum();
+        assert!(sum.is_finite() && sum >= 0.5);
+      }
+    }
+  }
+}
+
 pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
-  let mut list = Vec::new();
-  let orientations = if target_h >= target_w {
+  let clean_w = round_half(target_w);
+  let clean_h = round_half(target_h);
+  let mut list: Vec<SupportVariant> = Vec::new();
+  let orientations = if clean_h >= clean_w {
     [true, false]
   } else {
     [false, true]
   };
 
   for f_along_h in orientations {
-    let f_tot = if f_along_h { target_h } else { target_w };
-    let m_tot = if f_along_h { target_w } else { target_h };
+    let f_tot = if f_along_h { clean_h } else { clean_w };
+    let m_tot = if f_along_h { clean_w } else { clean_h };
     let min_f = f_tot.min(6.0);
     let min_m = m_tot.min(6.0);
 
@@ -127,12 +162,13 @@ pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
       continue;
     }
 
-    for f_arr in &f_splits {
+    let mut added_this_orient = 0usize;
+    'outer: for f_arr in &f_splits {
       for m_arr in &m_splits {
-        if list.len() >= 32 {
-          break;
+        if added_this_orient >= 16 || list.len() >= 32 {
+          break 'outer;
         }
-        let mut boxes = Vec::new();
+        let mut boxes = Vec::with_capacity(f_arr.len() * m_arr.len());
         if f_along_h {
           let mut cy = 0.0;
           for &fl in f_arr {
@@ -164,41 +200,54 @@ pub fn generate_variants(target_w: f64, target_h: f64) -> Vec<SupportVariant> {
             cy = round_half(cy + mn);
           }
         }
-        let w = boxes
-          .iter()
-          .map(|b| b.x + if f_along_h { b.male_nom } else { b.female_len })
-          .fold(0.0, f64::max);
-        let h = boxes
-          .iter()
-          .map(|b| b.y + if f_along_h { b.female_len } else { b.male_nom })
-          .fold(0.0, f64::max);
-        list.push(SupportVariant {
-          f_along_h,
-          boxes,
-          w,
-          h,
+        let w = round_half(
+          boxes
+            .iter()
+            .map(|b| b.x + if f_along_h { b.male_nom } else { b.female_len })
+            .fold(0.0, f64::max),
+        );
+        let h = round_half(
+          boxes
+            .iter()
+            .map(|b| b.y + if f_along_h { b.female_len } else { b.male_nom })
+            .fold(0.0, f64::max),
+        );
+
+        let is_dup = list.iter().any(|existing| {
+          (existing.w - w).abs() < 1e-4
+            && (existing.h - h).abs() < 1e-4
+            && existing.boxes.len() == boxes.len()
+            && existing.f_along_h == f_along_h
         });
+        if !is_dup {
+          list.push(SupportVariant {
+            f_along_h,
+            boxes,
+            w,
+            h,
+          });
+          added_this_orient += 1;
+        }
       }
     }
   }
 
   if list.is_empty() {
     list.push(SupportVariant {
-      f_along_h: target_h >= target_w,
+      f_along_h: clean_h >= clean_w,
       boxes: vec![SupportBox {
         x: 0.0,
         y: 0.0,
-        female_len: target_h.max(target_w),
-        male_nom: target_w.min(target_h),
+        female_len: clean_h.max(clean_w),
+        male_nom: clean_w.min(clean_h),
       }],
-      w: target_w,
-      h: target_h,
+      w: clean_w,
+      h: clean_h,
     });
   }
 
   list
 }
-
 
 pub fn enrich_piece(p: &PieceRecord) -> PieceComputed {
   let vert_hamper = p.wood_grain && p.is_hamper && p.vertical_grain;
@@ -219,33 +268,30 @@ pub fn enrich_piece(p: &PieceRecord) -> PieceComputed {
   };
   PieceComputed {
     piece: p.clone(),
-    rem: (p.quantity - p.completed_qty).max(0),
+    rem: p.remaining_qty(),
     sup_w,
     sup_h,
     variants,
   }
 }
+
 pub fn to_frac(dec: f64) -> String {
-  let w = dec.floor() as i64;
-  let f = ((dec - (w as f64)) * 16.0).round() as i64;
+  if !dec.is_finite() || dec <= 0.0 {
+    return "0\"".to_string();
+  }
+  let total_sixteenths = (dec * 16.0).round() as i64;
+  let w = total_sixteenths / 16;
+  let f = total_sixteenths % 16;
   if f == 0 {
     return format!("{}\"", w);
   }
-  if f == 16 {
-    return format!("{}\"", w + 1);
-  }
-  fn gcd(a: i64, b: i64) -> i64 {
-    if b == 0 {
-      a
-    } else {
-      gcd(b, a % b)
-    }
-  }
-  let d = gcd(f, 16);
+  let shift = f.trailing_zeros().min(4);
+  let num = f >> shift;
+  let den = 16 >> shift;
   if w > 0 {
-    format!("{} {}/{}\"", w, f / d, 16 / d)
+    format!("{} {}/{}\"", w, num, den)
   } else {
-    format!("{}/{}\"", f / d, 16 / d)
+    format!("{}/{}\"", num, den)
   }
 }
 
@@ -253,7 +299,13 @@ pub fn compute_drawer_drills(
   job: &JobRecord,
   handle_mm: f64,
 ) -> Vec<DrawerDrillRow> {
-  let sp = handle_mm / 25.4;
+  let valid_mm = handle_mm.is_finite() && handle_mm > 0.0;
+  let sp = if valid_mm {
+    handle_mm / 25.4
+  } else {
+    f64::INFINITY
+  };
+
   job
     .pieces
     .iter()
@@ -261,7 +313,7 @@ pub fn compute_drawer_drills(
     .map(|d| {
       let l = d.width.max(d.height);
       let h = d.width.min(d.height);
-      if sp >= l {
+      if !valid_mm || sp + 1.0 > l + 1e-4 {
         DrawerDrillRow {
           width: l,
           height: h,
@@ -299,8 +351,8 @@ pub fn build_jobs_csv(jobs: &[JobRecord], status_filter: &str) -> String {
   let est_rows: usize = jobs.iter().map(|j| j.pieces.len()).sum();
   let mut out = String::with_capacity(140 + est_rows * 112);
   out.push_str(
-        "Job Number,Job Name,Status,Install Date,Thermo Ready,Color Verified,Width,Height,Qty,Completed,Color,Part Type,Slab,Handle\n",
-    );
+    "Job Number,Job Name,Status,Install Date,Received Date,Color Verified,Width,Height,Qty,Completed,Color,Part Type,Slab,Handle\n",
+  );
   for j in jobs.iter().filter(|j| {
     if target == crate::db::JobStatus::Active {
       j.status.is_open()
@@ -308,10 +360,11 @@ pub fn build_jobs_csv(jobs: &[JobRecord], status_filter: &str) -> String {
       j.status == target
     }
   }) {
-    let status_lbl = if j.status.is_open() {
-      "active"
-    } else {
-      "completed"
+    let status_lbl = match j.status {
+      crate::db::JobStatus::ReworkRequired => "rework_required",
+      crate::db::JobStatus::Completed => "completed",
+      crate::db::JobStatus::Archived => "archived",
+      crate::db::JobStatus::Active => "active",
     };
     for p in &j.pieces {
       out.push_str(&format!(
@@ -338,9 +391,11 @@ pub fn build_jobs_csv(jobs: &[JobRecord], status_filter: &str) -> String {
 
 pub fn build_inventory_csv(items: &[InventoryItem]) -> String {
   let mut out = String::with_capacity(96 + items.len() * 96);
-  out.push_str("ID,Item Name,Category,Quantity,Unit,Min Threshold,Unit Cost,Total Value,Updated At\n");
+  out.push_str(
+    "ID,Item Name,Category,Quantity,Unit,Min Threshold,Unit Cost,Total Value,Updated At\n",
+  );
   for it in items {
-    let total_val = ((it.quantity * it.unit_cost) * 100.0).round() / 100.0;
+    let total_val = (it.line_value() * 100.0).round() / 100.0;
     out.push_str(&format!(
       "{},{},{},{},{},{},{:.2},{:.2},{}\n",
       it.id,
@@ -358,20 +413,27 @@ pub fn build_inventory_csv(items: &[InventoryItem]) -> String {
 }
 
 pub fn build_hinge_csv(job: &JobRecord, handle_mm: f64) -> String {
+  let clean_mm = if handle_mm.is_finite() && handle_mm > 0.0 {
+    handle_mm
+  } else {
+    0.0
+  };
+  let report_title = format!(
+    "DRAWER HANDLE DRILL REPORT - {} (#{}) - {}mm",
+    job.job_name, job.job_number, clean_mm
+  );
   let mut out = format!(
-        "DRAWER HANDLE DRILL REPORT - {} (#{}) - {}mm\nDrawer,Qty,Edge Offset X,Center Y,Hole 1,Hole 2\n",
-        job.job_name, job.job_number, handle_mm
-    );
-  for r in compute_drawer_drills(job, handle_mm)
+    "{}\nDrawer,Qty,Edge Offset X,Center Y,Hole 1,Hole 2\n",
+    esc_csv(&report_title)
+  );
+  for r in compute_drawer_drills(job, clean_mm)
     .into_iter()
     .filter(|r| r.fits)
   {
+    let dim_cell = format!("{}\" x {}\"", r.width, r.height);
     out.push_str(&format!(
-      "\"{}\"{} x {}\"{}\",{},{},{},{},{}\n",
-      r.width,
-      "",
-      r.height,
-      "",
+      "{},{},{},{},{},{}\n",
+      esc_csv(&dim_cell),
       r.quantity,
       esc_csv(&r.edge_offset_x),
       esc_csv(&r.center_y),
@@ -382,7 +444,7 @@ pub fn build_hinge_csv(job: &JobRecord, handle_mm: f64) -> String {
   out
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct ColorUsageStat {
   pub color: String,
   pub job_count: usize,
@@ -392,7 +454,7 @@ pub struct ColorUsageStat {
   pub cost_spent: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct AnalyticsReport {
   pub period: String,
   pub jobs_ran: usize,
@@ -420,7 +482,8 @@ pub fn compute_analytics(
   period: &str,
   now_ms: u64,
 ) -> AnalyticsReport {
-  let window_ms: u64 = match period {
+  let clean_period = period.trim().to_ascii_lowercase();
+  let window_ms: u64 = match clean_period.as_str() {
     "day" => 86_400_000,
     "week" => 7 * 86_400_000,
     "month" => 30 * 86_400_000,
@@ -434,6 +497,8 @@ pub fn compute_analytics(
   };
 
   let mut job_ids = std::collections::HashSet::new();
+  let mut color_display: std::collections::BTreeMap<String, String> =
+    std::collections::BTreeMap::new();
   let mut color_jobs: std::collections::BTreeMap<
     String,
     std::collections::HashSet<i64>,
@@ -453,33 +518,54 @@ pub fn compute_analytics(
   let mut material_cost_ran: f64 = 0.0;
 
   for r in &store.run_logs {
-    *job_total_cost.entry(r.job_id).or_insert(0.0) += r.material_cost;
+    let safe_cost = if r.material_cost.is_finite() {
+      r.material_cost.max(0.0)
+    } else {
+      0.0
+    };
+    let safe_sqft = if r.sq_ft.is_finite() {
+      r.sq_ft.max(0.0)
+    } else {
+      0.0
+    };
+    *job_total_cost.entry(r.job_id).or_insert(0.0) += safe_cost;
+
     if r.timestamp_ms >= cutoff {
       job_ids.insert(r.job_id);
-      tables_ran += r.tables_count;
-      pieces_ran += r.pieces_count;
-      mdf_sq_ft += r.sq_ft;
-      material_cost_ran += r.material_cost;
-      let c = r.color.trim();
-      if !c.is_empty() {
+      tables_ran += r.tables_count.max(0);
+      pieces_ran += r.pieces_count.max(0);
+      mdf_sq_ft += safe_sqft;
+      material_cost_ran += safe_cost;
+
+      let c_disp = r.color.trim();
+      if !c_disp.is_empty() {
+        let c_key = c_disp.to_ascii_lowercase();
+        color_display
+          .entry(c_key.clone())
+          .or_insert_with(|| c_disp.to_string());
         color_jobs
-          .entry(c.to_string())
+          .entry(c_key.clone())
           .or_default()
           .insert(r.job_id);
-        *color_pieces.entry(c.to_string()).or_insert(0) += r.pieces_count;
-        *color_sqft.entry(c.to_string()).or_insert(0.0) += r.sq_ft;
-        *color_cost.entry(c.to_string()).or_insert(0.0) += r.material_cost;
+        *color_pieces.entry(c_key.clone()).or_insert(0) +=
+          r.pieces_count.max(0);
+        *color_sqft.entry(c_key.clone()).or_insert(0.0) += safe_sqft;
+        *color_cost.entry(c_key).or_insert(0.0) += safe_cost;
       }
     }
   }
 
-  if job_ids.is_empty() && period == "all" {
+  if job_ids.is_empty() && clean_period == "all" {
     for j in &store.jobs {
       job_ids.insert(j.id);
       for p in &j.pieces {
-        let c = p.color.trim();
-        if !c.is_empty() {
-          color_jobs.entry(c.to_string()).or_default().insert(j.id);
+        let c_disp = p.color.trim();
+        if !c_disp.is_empty() {
+          let c_key = c_disp.to_ascii_lowercase();
+          color_display
+            .entry(c_key.clone())
+            .or_insert_with(|| c_disp.to_string());
+          color_jobs.entry(c_key).or_default().insert(j.id);
         }
       }
     }
@@ -488,16 +574,21 @@ pub fn compute_analytics(
   let denom_jobs = job_ids.len().max(1) as f64;
   let mut color_breakdown: Vec<ColorUsageStat> = color_jobs
     .iter()
-    .map(|(col, jset)| {
+    .map(|(col_key, jset)| {
       let jcnt = jset.len();
       let pct = ((jcnt as f64 / denom_jobs) * 1000.0).round() / 10.0;
-      let sqft = ((*color_sqft.get(col).unwrap_or(&0.0)) * 10.0).round() / 10.0;
+      let sqft =
+        ((*color_sqft.get(col_key).unwrap_or(&0.0)) * 10.0).round() / 10.0;
       let cspent =
-        ((*color_cost.get(col).unwrap_or(&0.0)) * 100.0).round() / 100.0;
+        ((*color_cost.get(col_key).unwrap_or(&0.0)) * 100.0).round() / 100.0;
+      let label = color_display
+        .get(col_key)
+        .cloned()
+        .unwrap_or_else(|| col_key.clone());
       ColorUsageStat {
-        color: col.clone(),
+        color: label,
         job_count: jcnt,
-        pieces_count: *color_pieces.get(col).unwrap_or(&0),
+        pieces_count: *color_pieces.get(col_key).unwrap_or(&0),
         sq_ft: sqft,
         job_pct: pct,
         cost_spent: cspent,
@@ -515,6 +606,7 @@ pub fn compute_analytics(
   let mut service_calls = 0usize;
   let mut service_calls_ccc = 0usize;
   let mut estimated_rework_loss = 0.0;
+  let mut counted_rework_jobs = std::collections::HashSet::new();
 
   let avg_cost_per_table = if tables_ran > 0 {
     ((material_cost_ran / (tables_ran as f64)) * 100.0).round() / 100.0
@@ -535,12 +627,14 @@ pub fn compute_analytics(
           go_backs_ccc += 1;
         }
       }
-      let jcost = *job_total_cost.get(&inc.job_id).unwrap_or(&0.0);
-      estimated_rework_loss += if jcost > 0.0 {
-        jcost
-      } else {
-        avg_cost_per_table
-      };
+      if counted_rework_jobs.insert(inc.job_id) {
+        let jcost = *job_total_cost.get(&inc.job_id).unwrap_or(&0.0);
+        estimated_rework_loss += if jcost > 0.0 {
+          jcost
+        } else {
+          avg_cost_per_table
+        };
+      }
     }
   }
 
@@ -556,6 +650,12 @@ pub fn compute_analytics(
       all_gb_jobs.insert(inc.job_id);
     }
   }
+  for j in &store.jobs {
+    if matches!(j.status, crate::db::JobStatus::ReworkRequired) {
+      any_issue_jobs.insert(j.id);
+    }
+  }
+
   let all_denom = total_all_time_jobs.max(1) as f64;
   let go_back_job_pct =
     ((all_gb_jobs.len() as f64 / all_denom) * 1000.0).round() / 10.0;
@@ -575,7 +675,7 @@ pub fn compute_analytics(
     color_breakdown.iter().map(|c| c.color.clone()).collect();
 
   AnalyticsReport {
-    period: period.to_string(),
+    period: clean_period,
     jobs_ran: job_ids.len(),
     total_all_time_jobs,
     tables_ran,
@@ -597,6 +697,7 @@ pub fn compute_analytics(
   }
 }
 
+#[derive(Debug, Clone)]
 pub struct ConsumptionSummary {
   pub mdf_sheets_used: f64,
   pub thermofoil_yards_used: f64,
@@ -610,24 +711,34 @@ pub fn deduct_run_materials(
   tables_ran: i64,
   today: &str,
 ) -> ConsumptionSummary {
-  let total_sq_ft: f64 = color_sq_ft.values().sum();
+  let total_sq_ft: f64 = color_sq_ft
+    .values()
+    .copied()
+    .filter(|v| v.is_finite() && *v > 0.0)
+    .sum();
   let mdf_sheets_used = ((total_sq_ft / 32.0) * 100.0).round() / 100.0;
   let thermofoil_yards_used = (tables_ran.max(0) as f64) * 3.0;
   let mut low_stock_alerts = Vec::new();
   let mut total_cost_usd = 0.0;
 
-  if mdf_sheets_used > 0.0 {
-    if let Some(mdf) = inventory.iter_mut().find(|i| {
-      i.category.eq_ignore_ascii_case("MDF Sheets") && i.quantity > 0.0
+  let mut rem_mdf = mdf_sheets_used;
+  if rem_mdf > 0.0 {
+    for mdf in inventory.iter_mut().filter(|i| {
+      i.category.trim().eq_ignore_ascii_case("MDF Sheets") && i.quantity > 0.0
     }) {
+      if rem_mdf <= 1e-6 {
+        break;
+      }
       if mdf.initial_quantity <= 0.0 {
         mdf.initial_quantity = mdf.quantity;
       }
-      total_cost_usd += mdf_sheets_used * mdf.unit_cost.max(0.0);
-      mdf.quantity =
-        ((mdf.quantity - mdf_sheets_used).max(0.0) * 100.0).round() / 100.0;
+      let take = rem_mdf.min(mdf.quantity);
+      total_cost_usd += take * mdf.unit_cost.max(0.0);
+      mdf.quantity = ((mdf.quantity - take).max(0.0) * 100.0).round() / 100.0;
       mdf.updated_at = today.to_string();
-      if mdf.min_threshold > 0.0 && mdf.quantity <= mdf.min_threshold {
+      rem_mdf = ((rem_mdf - take).max(0.0) * 100.0).round() / 100.0;
+
+      if mdf.min_threshold > 0.0 && mdf.is_low_stock() {
         low_stock_alerts.push(format!(
           "REORDER MDF: {} down to {} {} (reorder point: {} {})",
           mdf.name, mdf.quantity, mdf.unit, mdf.min_threshold, mdf.unit
@@ -637,54 +748,79 @@ pub fn deduct_run_materials(
   }
 
   if thermofoil_yards_used > 0.0 && total_sq_ft > 0.0 {
-    for (color, sqft) in color_sq_ft {
-      let share = sqft / total_sq_ft;
-      let yds_for_color = thermofoil_yards_used * share;
-      let col_low = color.to_ascii_lowercase();
+    for (color, &raw_sqft) in color_sq_ft {
+      if !raw_sqft.is_finite() || raw_sqft <= 0.0 {
+        continue;
+      }
+      let col_trim = color.trim();
+      let col_low = col_trim.to_ascii_lowercase();
+      if col_low.is_empty() {
+        continue;
+      }
 
-      if let Some(roll) = inventory.iter_mut().find(|i| {
-        i.category.eq_ignore_ascii_case("Thermofoil Rolls")
-          && !col_low.is_empty()
-          && (i.name.eq_ignore_ascii_case(color)
-            || i.name.to_ascii_lowercase().contains(&col_low))
+      let share = raw_sqft / total_sq_ft;
+      let mut rem_yds = thermofoil_yards_used * share;
+
+      let has_exact = inventory.iter().any(|i| {
+        i.category.trim().eq_ignore_ascii_case("Thermofoil Rolls")
+          && i.quantity > 0.0
+          && i.name.trim().eq_ignore_ascii_case(col_trim)
+      });
+
+      for roll in inventory.iter_mut().filter(|i| {
+        i.category.trim().eq_ignore_ascii_case("Thermofoil Rolls")
+          && i.quantity > 0.0
+          && if has_exact {
+            i.name.trim().eq_ignore_ascii_case(col_trim)
+          } else {
+            i.name.to_ascii_lowercase().contains(&col_low)
+          }
       }) {
+        if rem_yds <= 1e-6 {
+          break;
+        }
         if roll.initial_quantity <= 0.0 {
           roll.initial_quantity = roll.quantity;
         }
         let unit_low = roll.unit.to_ascii_lowercase();
         let is_yards = unit_low.contains("yd") || unit_low.contains("yard");
-        let deduct = if is_yards {
-          yds_for_color
+        let needed_units = if is_yards { rem_yds } else { rem_yds / 100.0 };
+        let take_units = needed_units.min(roll.quantity);
+        let taken_yds = if is_yards {
+          take_units
         } else {
-          yds_for_color / 100.0
+          take_units * 100.0
         };
-        total_cost_usd += deduct * roll.unit_cost.max(0.0);
+
+        total_cost_usd += take_units * roll.unit_cost.max(0.0);
         roll.quantity =
-          ((roll.quantity - deduct).max(0.0) * 100.0).round() / 100.0;
+          ((roll.quantity - take_units).max(0.0) * 100.0).round() / 100.0;
         roll.updated_at = today.to_string();
+        rem_yds = (rem_yds - taken_yds).max(0.0);
 
         let init_yds = if is_yards {
           roll.initial_quantity
         } else {
           roll.initial_quantity * 100.0
         };
-        let rem_yds = if is_yards {
+        let rem_roll_yds = if is_yards {
           roll.quantity
         } else {
           roll.quantity * 100.0
         };
-        let spent_yds = ((init_yds - rem_yds).max(0.0) * 10.0).round() / 10.0;
+        let spent_yds =
+          ((init_yds - rem_roll_yds).max(0.0) * 10.0).round() / 10.0;
         let pct_left = if init_yds > 0.0 {
-          ((rem_yds / init_yds) * 100.0).round()
+          ((rem_roll_yds / init_yds) * 100.0).round()
         } else {
           0.0
         };
 
-        if roll.min_threshold > 0.0 && roll.quantity <= roll.min_threshold {
+        if roll.min_threshold > 0.0 && roll.is_low_stock() {
           low_stock_alerts.push(format!(
-                        "REORDER ROLL: {} — {} {} left ({:.0}% of full roll • {:.1} yds spent since full; reorder alert at {} {})",
-                        roll.name, roll.quantity, roll.unit, pct_left, spent_yds, roll.min_threshold, roll.unit
-                    ));
+            "REORDER ROLL: {} — {} {} left ({:.0}% of full roll • {:.1} yds spent since full; reorder alert at {} {})",
+            roll.name, roll.quantity, roll.unit, pct_left, spent_yds, roll.min_threshold, roll.unit
+          ));
         }
       }
     }
@@ -698,7 +834,13 @@ pub fn deduct_run_materials(
   }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+const BED_W: f64 = 100.0;
+const BED_H: f64 = 46.0;
+const BED_BORDER: f64 = 2.0;
+const PART_GAP: f64 = 2.75;
+const GRID_STEP: f64 = 0.25;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NestedPartDto {
   pub id: String,
   #[serde(rename = "jobId")]
@@ -716,13 +858,13 @@ pub struct NestedPartDto {
   pub h: f64,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NestedBedDto {
   pub num: usize,
   pub placed: Vec<NestedPartDto>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct AutoNestCandidate {
   #[serde(rename = "jobId")]
   pub job_id: i64,
@@ -738,12 +880,16 @@ pub struct AutoNestCandidate {
   pub vgrain: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct AutoNestResult {
   pub tables: Vec<NestedBedDto>,
   #[serde(rename = "lockedColor")]
   pub locked_color: Option<String>,
   pub placed_count: usize,
+}
+
+fn snap_quarter(v: f64) -> f64 {
+  (v * 4.0).round() / 4.0
 }
 
 fn bed_spot_valid(
@@ -753,23 +899,29 @@ fn bed_spot_valid(
   w: f64,
   h: f64,
 ) -> bool {
-  const BED_W: f64 = 100.0;
-  const BED_H: f64 = 46.0;
-  const BORDER: f64 = 2.0;
-  const GAP: f64 = 2.75;
-
-  if x < BORDER - 0.001
-    || y < BORDER - 0.001
-    || x + w > BED_W - BORDER + 0.001
-    || y + h > BED_H - BORDER + 0.001
+  if !x.is_finite()
+    || !y.is_finite()
+    || !w.is_finite()
+    || !h.is_finite()
+    || w <= 0.0
+    || h <= 0.0
   {
     return false;
   }
+
+  if x < BED_BORDER - 0.001
+    || y < BED_BORDER - 0.001
+    || x + w > BED_W - BED_BORDER + 0.001
+    || y + h > BED_H - BED_BORDER + 0.001
+  {
+    return false;
+  }
+
   !placed.iter().any(|o| {
-    x < o.x + o.w + GAP - 0.001
-      && x + w + GAP - 0.001 > o.x
-      && y < o.y + o.h + GAP - 0.001
-      && y + h + GAP - 0.001 > o.y
+    x < o.x + o.w + PART_GAP - 0.001
+      && x + w + PART_GAP - 0.001 > o.x
+      && y < o.y + o.h + PART_GAP - 0.001
+      && y + h + PART_GAP - 0.001 > o.y
   })
 }
 
@@ -778,23 +930,107 @@ fn find_bed_spot(
   w: f64,
   h: f64,
 ) -> Option<(f64, f64)> {
-  const BED_W: f64 = 100.0;
-  const BED_H: f64 = 46.0;
-  const BORDER: f64 = 2.0;
-  const STEP: f64 = 0.25;
+  if !w.is_finite()
+    || !h.is_finite()
+    || w <= 0.0
+    || h <= 0.0
+    || w > BED_W - 2.0 * BED_BORDER + 0.001
+    || h > BED_H - 2.0 * BED_BORDER + 0.001
+  {
+    return None;
+  }
 
-  let mut y = BORDER;
-  while y <= BED_H - BORDER - h + 0.001 {
-    let mut x = BORDER;
-    while x <= BED_W - BORDER - w + 0.001 {
-      if bed_spot_valid(placed, x, y, w, h) {
-        return Some(((x * 4.0).round() / 4.0, (y * 4.0).round() / 4.0));
+  let max_x = BED_W - BED_BORDER - w + 0.001;
+  let max_y = BED_H - BED_BORDER - h + 0.001;
+
+  let mut y = BED_BORDER;
+  while y <= max_y {
+    let mut x = BED_BORDER;
+    while x <= max_x {
+      if let Some(blocker) = placed.iter().find(|o| {
+        x < o.x + o.w + PART_GAP - 0.001
+          && x + w + PART_GAP - 0.001 > o.x
+          && y < o.y + o.h + PART_GAP - 0.001
+          && y + h + PART_GAP - 0.001 > o.y
+      }) {
+        let next_x =
+          snap_quarter((blocker.x + blocker.w + PART_GAP) * 4.0 / 4.0);
+        x = if next_x > x + GRID_STEP {
+          next_x
+        } else {
+          snap_quarter(x + GRID_STEP)
+        };
+      } else if bed_spot_valid(placed, x, y, w, h) {
+        return Some((snap_quarter(x), snap_quarter(y)));
+      } else {
+        x = snap_quarter(x + GRID_STEP);
       }
-      x += STEP;
     }
-    y += STEP;
+    y = snap_quarter(y + GRID_STEP);
   }
   None
+}
+
+#[cfg(test)]
+mod bed_nest_tests {
+  use super::*;
+
+  #[test]
+  fn respects_border_and_gap() {
+    let mut placed = Vec::new();
+    let p1 = find_bed_spot(&placed, 20.0, 20.0).expect("first part fits");
+    assert_eq!(p1, (2.0, 2.0));
+    placed.push(NestedPartDto {
+      id: "1".into(),
+      job_id: 1,
+      job_num: "100".into(),
+      piece_id: 1,
+      color: "White".into(),
+      grain: false,
+      vgrain: false,
+      x: p1.0,
+      y: p1.1,
+      w: 20.0,
+      h: 20.0,
+    });
+    let p2 = find_bed_spot(&placed, 20.0, 20.0).expect("second part fits");
+    assert_eq!(p2, (24.75, 2.0));
+    assert!(find_bed_spot(&placed, 97.0, 10.0).is_none());
+  }
+}
+
+fn make_nested_part(
+  it: &AutoNestCandidate,
+  now_ms: u64,
+  seq: usize,
+  x: f64,
+  y: f64,
+  w: f64,
+  h: f64,
+) -> NestedPartDto {
+  NestedPartDto {
+    id: format!("auto_{}_{}", now_ms, seq),
+    job_id: it.job_id,
+    job_num: it.job_num.clone(),
+    piece_id: it.piece_id,
+    color: it.color.clone(),
+    grain: it.grain,
+    vgrain: it.vgrain,
+    x,
+    y,
+    w,
+    h,
+  }
+}
+
+fn is_like_piece(a: &AutoNestCandidate, b: &AutoNestCandidate) -> bool {
+  const TOL: f64 = 0.501;
+  if (a.w - b.w).abs() <= TOL && (a.h - b.h).abs() <= TOL {
+    return true;
+  }
+  let can_rot_a = !a.grain || a.vgrain;
+  let can_rot_b = !b.grain || b.vgrain;
+  can_rot_a && can_rot_b && (a.w - b.h).abs() <= TOL && (a.h - b.w).abs() <= TOL
 }
 
 pub fn auto_nest_tables(
@@ -803,9 +1039,16 @@ pub fn auto_nest_tables(
   candidates: &[AutoNestCandidate],
   now_ms: u64,
 ) -> AutoNestResult {
+  const MAX_TOTAL_NEST_ITEMS: usize = 2_000;
   let mut items: Vec<AutoNestCandidate> = Vec::new();
+
   for c in candidates {
-    if c.rem <= 0 {
+    if c.rem <= 0
+      || !c.w.is_finite()
+      || !c.h.is_finite()
+      || c.w <= 0.0
+      || c.h <= 0.0
+    {
       continue;
     }
     if locked_color.is_none() && !c.color.trim().is_empty() {
@@ -816,34 +1059,25 @@ pub fn auto_nest_tables(
         continue;
       }
     }
-    for _ in 0..c.rem.min(500) {
+    let take = (c.rem.min(500) as usize)
+      .min(MAX_TOTAL_NEST_ITEMS.saturating_sub(items.len()));
+    for _ in 0..take {
       items.push(c.clone());
     }
+    if items.len() >= MAX_TOTAL_NEST_ITEMS {
+      break;
+    }
   }
-  
+
   items.sort_by(|a, b| {
     let area_a = a.w * a.h;
     let area_b = b.w * b.h;
     let max_a = a.w.max(a.h);
     let max_b = b.w.max(b.h);
     area_b
-      .partial_cmp(&area_a)
-      .unwrap_or(std::cmp::Ordering::Equal)
-      .then_with(|| max_b.partial_cmp(&max_a).unwrap_or(std::cmp::Ordering::Equal))
+      .total_cmp(&area_a)
+      .then_with(|| max_b.total_cmp(&max_a))
   });
-
-  fn is_like_piece(a: &AutoNestCandidate, b: &AutoNestCandidate) -> bool {
-    const TOL: f64 = 0.501;
-    let direct = (a.w - b.w).abs() <= TOL && (a.h - b.h).abs() <= TOL;
-    if direct {
-      return true;
-    }
-    let can_rot_a = !a.grain || a.vgrain;
-    let can_rot_b = !b.grain || b.vgrain;
-    (can_rot_a || can_rot_b)
-      && (a.w - b.h).abs() <= TOL
-      && (a.h - b.w).abs() <= TOL
-  }
 
   let mut clusters: Vec<Vec<AutoNestCandidate>> = Vec::new();
   for it in items {
@@ -857,9 +1091,8 @@ pub fn auto_nest_tables(
   clusters.sort_by(|g1, g2| {
     let a1 = g1[0].w * g1[0].h;
     let a2 = g2[0].w * g2[0].h;
-    a2.partial_cmp(&a1).unwrap_or(std::cmp::Ordering::Equal)
+    a2.total_cmp(&a1)
   });
-
   let mut placed_count = 0usize;
   let mut seq = 0usize;
 
@@ -881,19 +1114,9 @@ pub fn auto_nest_tables(
       for bi in bed_order {
         let bed = &mut existing_tables[bi];
         if let Some((x, y)) = find_bed_spot(&bed.placed, it.w, it.h) {
-          bed.placed.push(NestedPartDto {
-            id: format!("auto_{}_{}", now_ms, seq),
-            job_id: it.job_id,
-            job_num: it.job_num.clone(),
-            piece_id: it.piece_id,
-            color: it.color.clone(),
-            grain: it.grain,
-            vgrain: it.vgrain,
-            x,
-            y,
-            w: it.w,
-            h: it.h,
-          });
+          bed
+            .placed
+            .push(make_nested_part(&it, now_ms, seq, x, y, it.w, it.h));
           if !grp_beds.contains(&bi) {
             grp_beds.push(bi);
           }
@@ -903,19 +1126,9 @@ pub fn auto_nest_tables(
         }
         if can_rotate {
           if let Some((x, y)) = find_bed_spot(&bed.placed, it.h, it.w) {
-            bed.placed.push(NestedPartDto {
-              id: format!("auto_{}_{}", now_ms, seq),
-              job_id: it.job_id,
-              job_num: it.job_num.clone(),
-              piece_id: it.piece_id,
-              color: it.color.clone(),
-              grain: it.grain,
-              vgrain: it.vgrain,
-              x,
-              y,
-              w: it.h,
-              h: it.w,
-            });
+            bed
+              .placed
+              .push(make_nested_part(&it, now_ms, seq, x, y, it.h, it.w));
             if !grp_beds.contains(&bi) {
               grp_beds.push(bi);
             }
@@ -932,37 +1145,17 @@ pub fn auto_nest_tables(
           placed: Vec::new(),
         };
         if let Some((x, y)) = find_bed_spot(&new_bed.placed, it.w, it.h) {
-          new_bed.placed.push(NestedPartDto {
-            id: format!("auto_{}_{}", now_ms, seq),
-            job_id: it.job_id,
-            job_num: it.job_num.clone(),
-            piece_id: it.piece_id,
-            color: it.color.clone(),
-            grain: it.grain,
-            vgrain: it.vgrain,
-            x,
-            y,
-            w: it.w,
-            h: it.h,
-          });
+          new_bed
+            .placed
+            .push(make_nested_part(&it, now_ms, seq, x, y, it.w, it.h));
           existing_tables.push(new_bed);
           grp_beds.push(existing_tables.len() - 1);
           placed_count += 1;
         } else if can_rotate {
           if let Some((x, y)) = find_bed_spot(&new_bed.placed, it.h, it.w) {
-            new_bed.placed.push(NestedPartDto {
-              id: format!("auto_{}_{}", now_ms, seq),
-              job_id: it.job_id,
-              job_num: it.job_num.clone(),
-              piece_id: it.piece_id,
-              color: it.color.clone(),
-              grain: it.grain,
-              vgrain: it.vgrain,
-              x,
-              y,
-              w: it.h,
-              h: it.w,
-            });
+            new_bed
+              .placed
+              .push(make_nested_part(&it, now_ms, seq, x, y, it.h, it.w));
             existing_tables.push(new_bed);
             grp_beds.push(existing_tables.len() - 1);
             placed_count += 1;
@@ -983,6 +1176,7 @@ pub fn auto_nest_tables(
   }
 }
 
+#[derive(Debug, Clone)]
 pub struct JobCostEstimate {
   pub est_mdf_sheets: f64,
   pub est_tables: f64,
@@ -994,45 +1188,67 @@ pub fn estimate_job_material_cost(
   job: &crate::db::JobRecord,
   inventory: &[crate::db::InventoryItem],
 ) -> JobCostEstimate {
-  const USABLE_BED_SQ_IN: f64 = (100.0 - 4.0) * (46.0 - 4.0);
-  let mut total_sq_ft = 0.0;
+  const USABLE_BED_SQ_IN: f64 =
+    (BED_W - 2.0 * BED_BORDER) * (BED_H - 2.0 * BED_BORDER);
+  let total_sq_ft: f64 = job
+    .pieces
+    .iter()
+    .filter(|p| p.area_sqft().is_finite() && p.area_sqft() > 0.0)
+    .map(|p| p.area_sqft() * (p.quantity.max(0) as f64))
+    .sum::<f64>()
+    .max(job.total_sqft().max(0.0));
+
   let mut color_sq_in: std::collections::BTreeMap<String, f64> =
     std::collections::BTreeMap::new();
 
-  for p in &job.pieces {
-    let qty = p.quantity.max(0) as f64;
-    let area_sq_in = p.width * p.height * qty;
-    total_sq_ft += area_sq_in / 144.0;
-    let col = p.color.trim().to_string();
-    if !col.is_empty() && !col.to_ascii_lowercase().contains("paint") {
-      let padded_area = (p.width + 2.0) * (p.height + 2.0) * qty;
-      *color_sq_in.entry(col).or_insert(0.0) += padded_area;
+  if !job.paintable_mdf {
+    for p in &job.pieces {
+      if !p.width.is_finite()
+        || !p.height.is_finite()
+        || p.width <= 0.0
+        || p.height <= 0.0
+      {
+        continue;
+      }
+      let qty = p.quantity.max(0) as f64;
+      let col_low = p.color.trim().to_ascii_lowercase();
+      if !col_low.is_empty() && !col_low.contains("paint") && qty > 0.0 {
+        let padded_area = (p.width + 2.0) * (p.height + 2.0) * qty;
+        *color_sq_in.entry(col_low).or_insert(0.0) += padded_area;
+      }
     }
   }
 
   let est_mdf_sheets = ((total_sq_ft / 32.0) * 100.0).round() / 100.0;
   let mdf_unit_cost = inventory
     .iter()
-    .find(|i| i.category.eq_ignore_ascii_case("MDF Sheets"))
+    .find(|i| i.category.trim().eq_ignore_ascii_case("MDF Sheets"))
     .map(|i| i.unit_cost.max(0.0))
     .unwrap_or(0.0);
 
   let mut est_total_cost = est_mdf_sheets * mdf_unit_cost;
   let mut est_tables = 0.0;
 
-  for (color, padded_sq_in) in &color_sq_in {
+  for (col_low, padded_sq_in) in &color_sq_in {
     let beds_for_color =
       (padded_sq_in / (USABLE_BED_SQ_IN * 0.85)).ceil().max(1.0);
     est_tables += beds_for_color;
     let yds_needed = beds_for_color * 3.0;
-    let col_low = color.to_ascii_lowercase();
 
-    if let Some(roll) = inventory.iter().find(|i| {
-      i.category.eq_ignore_ascii_case("Thermofoil Rolls")
-        && !col_low.is_empty()
-        && (i.name.eq_ignore_ascii_case(color)
-          || i.name.to_ascii_lowercase().contains(&col_low))
-    }) {
+    let roll_opt = inventory
+      .iter()
+      .find(|i| {
+        i.category.trim().eq_ignore_ascii_case("Thermofoil Rolls")
+          && i.name.trim().eq_ignore_ascii_case(col_low)
+      })
+      .or_else(|| {
+        inventory.iter().find(|i| {
+          i.category.trim().eq_ignore_ascii_case("Thermofoil Rolls")
+            && i.name.to_ascii_lowercase().contains(col_low)
+        })
+      });
+
+    if let Some(roll) = roll_opt {
       let unit_low = roll.unit.to_ascii_lowercase();
       let units_used = if unit_low.contains("yd") || unit_low.contains("yard") {
         yds_needed
