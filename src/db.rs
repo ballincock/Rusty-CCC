@@ -137,6 +137,22 @@ pub struct PieceRecord {
   pub handle_position: String,
   #[serde(default)]
   pub lock_grain: bool,
+  #[serde(default)]
+  pub bay_index: i64,
+  #[serde(default)]
+  pub wall_index: i64,
+  #[serde(default)]
+  pub zone: String,
+  #[serde(default)]
+  pub overlay_type: String,
+  #[serde(default)]
+  pub door_profile: String,
+  #[serde(default)]
+  pub hinge_side: String,
+  #[serde(default)]
+  pub interior_type: String,
+  #[serde(default)]
+  pub elevation_aff_in: f64,
 }
 
 impl PieceRecord {
@@ -185,6 +201,12 @@ pub struct JobRecord {
   pub pieces: Vec<PieceRecord>,
   #[serde(default)]
   pub notes: Vec<NoteRecord>,
+  #[serde(default)]
+  pub room_width_in: f64,
+  #[serde(default)]
+  pub room_depth_in: f64,
+  #[serde(default)]
+  pub ceiling_height_in: f64,
 }
 
 impl JobRecord {
