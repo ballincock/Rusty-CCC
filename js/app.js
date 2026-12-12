@@ -33,6 +33,13 @@ async function downloadServerCsv(path, filename) {
     });
     a.click();
 }
+async function openJobTravelerPdf(jobId) {
+    const res = await apiFetch('/api/jobs/' + jobId + '/traveler.pdf');
+    if (!res.ok) return showToast('Could not generate Job Traveler PDF.');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank');
+}
 async function toggleSessions() {
     $('sessions-box').classList.toggle('hidden');
     if (!$('sessions-box').classList.contains('hidden')) await renderSessions();
@@ -247,6 +254,9 @@ async function openJobModal(job) {
     $('m-therm').value = job?.thermofoil_ready_date || '';
     if ($('m-quote')) $('m-quote').value = job?.quote_price || '';
     $('m-paint').checked = !!job?.paintable_mdf;
+    if ($('m-room-w')) $('m-room-w').value = job?.room_width_in || '';
+    if ($('m-room-d')) $('m-room-d').value = job?.room_depth_in || '';
+    if ($('m-ceil-h')) $('m-ceil-h').value = job?.ceiling_height_in || '';
     ['m-inst', 'm-therm'].forEach(id => {
         const inp = $(id);
         if (inp) {
@@ -345,9 +355,49 @@ function addModalRow(p = {}) {
         const costStr = Number(it.unit_cost) > 0 ? ` — $${Number(it.unit_cost).toFixed(2)}/${escHtml(it.unit)}` : '';
         return `<option style="background:#14161c;color:#f3f4f6;" value="${escHtml(it.name)}" ${sel}>${escHtml(it.name)} (${it.quantity} ${escHtml(it.unit)}${costStr})</option>`;
     }).join('');
+    const selOpt = (cur, val, lbl) => `<option style="background:#14161c;color:#f3f4f6;" value="${val}" ${String(cur || '').toLowerCase() === val ? 'selected' : ''}>${lbl}</option>`;
+    const millBar = `
+    <div style="width:100%;display:flex;gap:5px;flex-wrap:wrap;padding:4px 6px;background:#12151d;border-radius:5px;border:1px solid #232836;font-size:11px;">
+      <input type="number" min="0" max="24" placeholder="Bay # (0=Auto)" title="Wall Bay # left-to-right (0 = Auto)" class="r-bay" style="width:105px;padding:3px 5px;" value="${Number(p.bay_index || 0) || ''}">
+      <select class="r-wall" title="Room Wall" style="background:#14161c;color:#cbd5e1;border:1px solid #333a4b;border-radius:4px;padding:2px 4px;">
+        <option value="0" ${Number(p.wall_index || 0) === 0 ? 'selected' : ''}>Back Wall</option>
+        <option value="1" ${Number(p.wall_index || 0) === 1 ? 'selected' : ''}>Left Wall</option>
+        <option value="2" ${Number(p.wall_index || 0) === 2 ? 'selected' : ''}>Right Wall</option>
+      </select>
+      <select class="r-zone" title="Vertical Elevation Zone" style="background:#14161c;color:#cbd5e1;border:1px solid #333a4b;border-radius:4px;padding:2px 4px;">
+        ${selOpt(p.zone || 'auto', 'auto', 'Zone: Auto Stack')}
+        ${selOpt(p.zone, 'base', 'Base (0–36" AFF)')}
+        ${selOpt(p.zone, 'countertop', 'Countertop Slab (36")')}
+        ${selOpt(p.zone, 'upper', 'Raised Upper (54"+ AFF)')}
+        ${selOpt(p.zone, 'bridge', 'Bridge / Hutch Top')}
+        ${selOpt(p.zone, 'tall', 'Full Tall (0–84"+)')}
+      </select>
+      <select class="r-overlay" title="Hinge Overlay" style="background:#14161c;color:#cbd5e1;border:1px solid #333a4b;border-radius:4px;padding:2px 4px;">
+        ${selOpt(p.overlay_type || 'full', 'full', 'Full Overlay (0mm)')}
+        ${selOpt(p.overlay_type, 'half', '1/2" Overlay (9mm)')}
+        ${selOpt(p.overlay_type, 'inset', 'Inset (18mm)')}
+      </select>
+      <select class="r-profile" title="Door Profile" style="background:#14161c;color:#cbd5e1;border:1px solid #333a4b;border-radius:4px;padding:2px 4px;">
+        ${selOpt(p.door_profile || 'shaker', 'shaker', 'Shaker 2.25"')}
+        ${selOpt(p.door_profile, 'slab', 'Slab Flat')}
+        ${selOpt(p.door_profile, 'bevel', '45° Bevel')}
+        ${selOpt(p.door_profile, 'raised_panel', 'Raised Panel')}
+      </select>
+      <select class="r-hinge" title="Hinge Side" style="background:#14161c;color:#cbd5e1;border:1px solid #333a4b;border-radius:4px;padding:2px 4px;">
+        ${selOpt(p.hinge_side || 'left', 'left', 'Hinge Left')}
+        ${selOpt(p.hinge_side, 'right', 'Hinge Right')}
+      </select>
+      <select class="r-interior" title="Carcass Interior" style="background:#14161c;color:#cbd5e1;border:1px solid #333a4b;border-radius:4px;padding:2px 4px;">
+        ${selOpt(p.interior_type || 'shelves', 'shelves', '32mm Shelves')}
+        ${selOpt(p.interior_type, 'double_hang', 'Double Hang Rods')}
+        ${selOpt(p.interior_type, 'long_hang', 'Long Hang Rod')}
+        ${selOpt(p.interior_type, 'shoe_shelves', 'Angled Shoe Shelves')}
+      </select>
+      <input type="number" step="0.25" min="0" max="144" placeholder="AFF in (0=Auto)" title="Bottom Height Above Finished Floor (inches)" class="r-aff" style="width:105px;padding:3px 5px;" value="${Number(p.elevation_aff_in || 0) || ''}">
+    </div>`;
     const r = el('div', {
         className: 'm-row',
-        style: 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;'
+        style: 'display:flex;gap:5px;align-items:center;flex-wrap:wrap;padding-bottom:6px;border-bottom:1px solid #262b38;'
     }, `
     <input type="number" step="0.001" placeholder="W" class="rw" style="width:68px" value="${escHtml(p.width || '')}">
     <input type="number" step="0.001" placeholder="H" class="rh" style="width:68px" value="${escHtml(p.height || '')}">
@@ -362,7 +412,8 @@ function addModalRow(p = {}) {
     <label><input type="checkbox" class="r-slab" ${isSlabInit ? 'checked' : ''} ${isDrawInit ? 'disabled' : ''}> Slab</label>
     <label><input type="checkbox" class="r-grain" ${isGrainInit ? 'checked' : ''}> Grain</label>
     <label><input type="checkbox" class="r-vgrain" ${isVGrainInit ? 'checked' : ''} ${isGrainInit ? '' : 'disabled'}> V-Grain</label>
-    <button class="btn" onclick="this.parentElement.remove()">✕</button>`);
+    <button class="btn" onclick="this.parentElement.remove()">✕</button>
+    ${millBar}`);
     const rollPick = r.querySelector('.r-roll-pick');
     const colInput = r.querySelector('.rc');
     rollPick.onchange = () => {
@@ -415,7 +466,15 @@ async function submitJobModal() {
             is_slab: isSlab,
             handle_position: 'None',
             lock_grain: isGrain,
-            vertical_grain: isVGrain
+            vertical_grain: isVGrain,
+            bay_index: parseInt(r.querySelector('.r-bay')?.value, 10) || 0,
+            wall_index: parseInt(r.querySelector('.r-wall')?.value, 10) || 0,
+            zone: r.querySelector('.r-zone')?.value || 'auto',
+            overlay_type: r.querySelector('.r-overlay')?.value || 'full',
+            door_profile: r.querySelector('.r-profile')?.value || 'shaker',
+            hinge_side: r.querySelector('.r-hinge')?.value || 'left',
+            interior_type: r.querySelector('.r-interior')?.value || 'shelves',
+            elevation_aff_in: parseFloat(r.querySelector('.r-aff')?.value) || 0,
         };
     });
     const payload = {
@@ -425,6 +484,9 @@ async function submitJobModal() {
         thermofoil_ready_date: $('m-therm').value.trim(),
         color_verified: true,
         quote_price: parseFloat($('m-quote')?.value) || 0,
+        room_width_in: parseFloat($('m-room-w')?.value) || 0,
+        room_depth_in: parseFloat($('m-room-d')?.value) || 0,
+        ceiling_height_in: parseFloat($('m-ceil-h')?.value) || 0,
         pieces
     };
     const url = editJobId ? `/api/jobs/${editJobId}` : '/api/jobs';
@@ -856,6 +918,7 @@ function renderTplBeds() {
             const pieceEl = el('div', {
                 style: `position:absolute;left:${p.x * SCALE}px;top:${p.y * SCALE}px;width:${p.w * SCALE}px;height:${p.h * SCALE}px;` + `background:rgba(24,28,38,0.92);border:1.5px solid var(--gold);color:#fff;font-size:11px;` + `cursor:grab;user-select:none;box-sizing:border-box;`
             });
+            // Floating hover tooltip box showing exact M & F piece breakdown
             const hoverTip = el('div', {
                 style: 'display:none;position:absolute;left:0;bottom:calc(100% + 6px);z-index:50;min-width:220px;' + 'background:#0f1219;border:1px solid var(--gold);border-radius:6px;padding:7px 10px;' + 'box-shadow:0 6px 18px rgba(0,0,0,0.75);pointer-events:none;font-size:11.5px;line-height:1.45;color:#f3f4f6;'
             }, `
@@ -886,26 +949,31 @@ function renderTplBeds() {
                     const rh = isRot ? bw : bh;
                     const fVertical = isRot ? !activeVar.fAlongH : activeVar.fAlongH;
                     const mCut = Math.max(0.5, b.maleNom - 5.5);
+                    // Sub-box outline
                     mfLayer.appendChild(el('div', {
                         style: `position:absolute;left:${rx * SCALE}px;top:${ry * SCALE}px;width:${rw * SCALE}px;height:${rh * SCALE}px;` + `border:1px solid rgba(255,255,255,0.18);box-sizing:border-box;`
                     }));
                     if (fVertical) {
+                        // Left & Right Female Rails (Blue, full height rh)
                         [rx, rx + rw - 2.75].forEach(fx => {
                             mfLayer.appendChild(el('div', {
                                 style: `position:absolute;left:${fx * SCALE}px;top:${ry * SCALE}px;width:${railPx}px;height:${rh * SCALE}px;` + `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;writing-mode:vertical-rl;`
                             }, rh * SCALE >= 36 ? `F${b.femaleLen}` : ''));
                         });
+                        // Top & Bottom Male Rails (Amber, between Female rails: width rw - 5.5)
                         [ry, ry + rh - 2.75].forEach(my => {
                             mfLayer.appendChild(el('div', {
                                 style: `position:absolute;left:${(rx + 2.75) * SCALE}px;top:${my * SCALE}px;width:${Math.max(0, rw - 5.5) * SCALE}px;height:${railPx}px;` + `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;`
                             }, (rw - 5.5) * SCALE >= 30 ? `M${b.maleNom} (${mCut})` : ''));
                         });
                     } else {
+                        // Top & Bottom Female Rails (Blue, full width rw)
                         [ry, ry + rh - 2.75].forEach(fy => {
                             mfLayer.appendChild(el('div', {
                                 style: `position:absolute;left:${rx * SCALE}px;top:${fy * SCALE}px;width:${rw * SCALE}px;height:${railPx}px;` + `background:rgba(56,189,248,0.34);border:1px solid #38bdf8;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#e0f2fe;`
                             }, rw * SCALE >= 36 ? `F${b.femaleLen}` : ''));
                         });
+                        // Left & Right Male Rails (Amber, between Female rails: height rh - 5.5)
                         [rx, rx + rw - 2.75].forEach(mx => {
                             mfLayer.appendChild(el('div', {
                                 style: `position:absolute;left:${mx * SCALE}px;top:${(ry + 2.75) * SCALE}px;width:${railPx}px;height:${Math.max(0, rh - 5.5) * SCALE}px;` + `background:rgba(245,158,11,0.34);border:1px solid #fbbf24;box-sizing:border-box;` + `display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;color:#fef3c7;writing-mode:vertical-rl;`
