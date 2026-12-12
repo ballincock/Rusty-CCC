@@ -49,6 +49,19 @@ class PieceQuery(BaseModel):
     job_total_sqft: float = 0.0
     distinct_colors: int = 1
 
+def _hinge_plates_aff(door_h: float, bottom_aff: float) -> list[float]:
+    edge = 4.0 if door_h >= 24.0 else 3.0
+    if door_h <= 12.0:
+        offs = [door_h / 2.0]
+    elif door_h <= 48.0:
+        offs = [edge, door_h - edge]
+    elif door_h <= 72.0:
+        offs = [edge, door_h / 2.0, door_h - edge]
+    else:
+        span = door_h - 2.0 * edge
+        offs = [edge, edge + span / 3.0, edge + (2.0 * span) / 3.0, door_h - edge]
+    return [round(bottom_aff + o, 2) for o in offs]
+
 def read_store():
     conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     row = conn.execute("SELECT payload_json FROM store_snapshot WHERE id = 1").fetchone()
@@ -359,6 +372,40 @@ def job_traveler_pdf(job_id: int):
     pdf.ln(3)
     pdf.set_font("Helvetica", "B", 10)
     pdf.cell(0, 7, f"Total Pieces: {total_pcs}   |   Total Area: {total_sqft:.2f} sq ft", ln=True)
+
+    doors = [p for p in job.get("pieces", []) if not p.get("is_drawer") and not p.get("is_hamper")]
+    if doors:
+        pdf.ln(3)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(0, 7, "32mm Side-Panel Hinge Plate Installation Schedule (AFF):", ln=True)
+        pdf.set_font("Helvetica", "", 9.5)
+        for p in doors:
+            w_in = float(p.get("width", 0))
+            h_in = float(p.get("height", 0))
+            bay = int(p.get("bay_index", 0) or 0)
+            bay_lbl = f"Bay #{bay}" if bay > 0 else "Auto Bay"
+            ov = p.get("overlay_type") or "full"
+            h_side = p.get("hinge_side") or "left"
+            aff_base = float(p.get("elevation_aff_in", 0.0) or 0.0)
+            if aff_base <= 0.0:
+                aff_base = 4.0
+            edge = 4.0 if h_in >= 24.0 else 3.0
+            if h_in <= 12.0:
+                offs = [h_in / 2.0]
+            elif h_in <= 48.0:
+                offs = [edge, h_in - edge]
+            elif h_in <= 72.0:
+                offs = [edge, h_in / 2.0, h_in - edge]
+            else:
+                span = h_in - 2.0 * edge
+                offs = [edge, edge + span / 3.0, edge + (2.0 * span) / 3.0, h_in - edge]
+            plates_str = ", ".join(f'{round(aff_base + o, 2)}"' for o in offs)
+            pdf.cell(
+                0,
+                6,
+                _pdf_safe(f'- {bay_lbl} | {w_in}" x {h_in}" | Overlay: {ov} | Hinge: {h_side} | Plates AFF: {plates_str}'),
+                ln=True,
+            )
 
     notes = job.get("notes", [])
     if notes:
