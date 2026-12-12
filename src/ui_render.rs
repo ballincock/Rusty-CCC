@@ -166,6 +166,7 @@ pub fn render_job_detail_html(j: &JobRecord, cs: &JobCostView) -> String {
         <button class="btn" style="border-color:#e5c07b;color:#e5c07b;" onclick="openIncidentForm('go_back')">↩ Go Back</button>
         <button class="btn" style="border-color:#ff6478;color:#ff8fa3;" onclick="openIncidentForm('service_call')">🛠 Service Call</button>
         <button class="btn" style="border-color:#7dd3fc;color:#7dd3fc;" onclick="openJobTravelerPdf({})">🖨 Print Traveler PDF</button>
+        <button class="btn" style="border-color:#c084fc;color:#d8b4fe;" onclick="openCloset3D(selectedJob)">🧊 3D Closet View</button>
         {}
       </div>
     </div>
@@ -968,6 +969,72 @@ pub fn render_hinge_calc_html(
     &rows
   };
 
+  let door_plate_rows: String = j
+    .pieces
+    .iter()
+    .filter(|p| !p.is_drawer && !p.is_hamper)
+    .map(|p| {
+      let bottom_aff = if p.elevation_aff_in > 0.0 {
+        p.elevation_aff_in
+      } else {
+        4.0
+      };
+      let spec = crate::calc::compute_hinge_plate_heights(
+        p.height,
+        bottom_aff,
+        &p.overlay_type,
+      );
+      let plates_str = spec
+        .plate_heights_aff_in
+        .iter()
+        .map(|h| format!("{:.2}\"", h))
+        .collect::<Vec<_>>()
+        .join(", ");
+      let bay_lbl = if p.bay_index > 0 {
+        format!("Bay #{}", p.bay_index)
+      } else {
+        "Auto Bay".to_string()
+      };
+      let h_side = if p.hinge_side.is_empty() {
+        "Left"
+      } else {
+        &p.hinge_side
+      };
+      format!(
+        r##"<tr style="border-bottom:1px solid #262a35;">
+          <td style="padding:6px 4px;"><strong>{}" × {}"</strong> <span style="color:#8b92a5;">({})</span></td>
+          <td>{}</td>
+          <td>{}</td>
+          <td>{} ({:.0}mm cup setback)</td>
+          <td style="color:#7dd3fc;font-weight:600;">{}</td>
+        </tr>"##,
+        p.width,
+        p.height,
+        esc_html(&bay_lbl),
+        p.quantity,
+        esc_html(h_side),
+        esc_html(&spec.overlay_label),
+        spec.cup_setback_mm,
+        esc_html(&plates_str)
+      )
+    })
+    .collect();
+
+  let door_plates_section = if door_plate_rows.is_empty() {
+    String::new()
+  } else {
+    format!(
+      r##"<div style="margin-top:16px;">
+        <h4 style="margin:0 0 8px 0;color:#7dd3fc;">32mm Side-Panel Hinge Plate Installation Heights (AFF)</h4>
+        <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+          <thead><tr style="border-bottom:1px solid #38bdf8;text-align:left;color:#7dd3fc;"><th>Door (W × H)</th><th>Qty</th><th>Hinge Side</th><th>Overlay &amp; Crank</th><th>Mounting Plate Heights AFF</th></tr></thead>
+          <tbody>{}</tbody>
+        </table>
+      </div>"##,
+      door_plate_rows
+    )
+  };
+
   format!(
     r##"<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <h3 style="margin:0;color:var(--gold);">{} (#{})</h3>
@@ -981,13 +1048,15 @@ pub fn render_hinge_calc_html(
       <thead><tr style="border-bottom:1px solid var(--gold);text-align:left;color:var(--gold);"><th>Drawer (L × H)</th><th>Qty</th><th>Edge Offset X</th><th>Center Y</th><th>Hole 1</th><th>Hole 2</th></tr></thead>
       <tbody>{}</tbody>
     </table>
+    {}
     {}"##,
     esc_html(&j.job_name),
     esc_html(&j.job_number),
     presets,
     custom_val,
     rows_disp,
-    svg_html
+    svg_html,
+    door_plates_section
   )
 }
 
