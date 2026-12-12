@@ -54,6 +54,8 @@ use wry::{WebContext, WebViewBuilder};
 const INDEX_HTML: &str = include_str!("../index.html");
 const AUTH_JS: &str = include_str!("../js/auth.js");
 const APP_JS: &str = include_str!("../js/app.js");
+const THREE_JS: &str = include_str!("../js/three.min.js");
+const CLOSET3D_JS: &str = include_str!("../js/closet3d.js");
 
 struct AppState {
   store: Mutex<ThermoStore>,
@@ -139,30 +141,26 @@ async fn serve_js(
   headers: HeaderMap,
   Path(file): Path<String>,
 ) -> Response {
-  if file != "auth.js" {
+  if file == "app.js" {
     if let Err(unauth) = require_user(&st, &headers, None) {
       return unauth;
     }
   }
-  match file.as_str() {
-    "auth.js" => (
-      [(
-        header::CONTENT_TYPE,
-        "application/javascript; charset=utf-8",
-      )],
-      AUTH_JS,
-    )
-      .into_response(),
-    "app.js" => (
-      [(
-        header::CONTENT_TYPE,
-        "application/javascript; charset=utf-8",
-      )],
-      APP_JS,
-    )
-      .into_response(),
-    _ => (StatusCode::NOT_FOUND, "JS file not found").into_response(),
-  }
+  let code = match file.as_str() {
+    "auth.js" => AUTH_JS,
+    "app.js" => APP_JS,
+    "three.min.js" => THREE_JS,
+    "closet3d.js" => CLOSET3D_JS,
+    _ => return StatusCode::NOT_FOUND.into_response(),
+  };
+  (
+    [(
+      header::CONTENT_TYPE,
+      "application/javascript; charset=utf-8",
+    )],
+    code,
+  )
+    .into_response()
 }
 
 async fn api_captcha(State(st): State<Arc<AppState>>) -> impl IntoResponse {
@@ -641,6 +639,18 @@ async fn api_job_create(
         is_slab: if is_drawer { false } else { p.is_slab },
         handle_position: p.handle_position.trim().to_string(),
         lock_grain: p.lock_grain,
+        bay_index: p.bay_index.clamp(0, 24),
+        wall_index: p.wall_index.clamp(0, 3),
+        zone: p.zone.trim().to_string(),
+        overlay_type: p.overlay_type.trim().to_string(),
+        door_profile: p.door_profile.trim().to_string(),
+        hinge_side: p.hinge_side.trim().to_string(),
+        interior_type: p.interior_type.trim().to_string(),
+        elevation_aff_in: security::memory::sanitize_dimension(
+          p.elevation_aff_in,
+          0.0,
+          144.0,
+        ),
       });
     }
 
@@ -661,6 +671,21 @@ async fn api_job_create(
       status: JobStatus::Active,
       pieces,
       notes: Vec::new(),
+      room_width_in: security::memory::sanitize_dimension(
+        req.room_width_in,
+        0.0,
+        600.0,
+      ),
+      room_depth_in: security::memory::sanitize_dimension(
+        req.room_depth_in,
+        0.0,
+        600.0,
+      ),
+      ceiling_height_in: security::memory::sanitize_dimension(
+        req.ceiling_height_in,
+        0.0,
+        240.0,
+      ),
     });
     save_store(&mut store);
     jid
@@ -737,6 +762,18 @@ async fn api_job_update(
         is_slab: if is_drawer { false } else { p.is_slab },
         handle_position: p.handle_position.trim().to_string(),
         lock_grain: p.lock_grain,
+        bay_index: p.bay_index.clamp(0, 24),
+        wall_index: p.wall_index.clamp(0, 3),
+        zone: p.zone.trim().to_string(),
+        overlay_type: p.overlay_type.trim().to_string(),
+        door_profile: p.door_profile.trim().to_string(),
+        hinge_side: p.hinge_side.trim().to_string(),
+        interior_type: p.interior_type.trim().to_string(),
+        elevation_aff_in: security::memory::sanitize_dimension(
+          p.elevation_aff_in,
+          0.0,
+          144.0,
+        ),
       });
     }
 
@@ -753,6 +790,12 @@ async fn api_job_update(
       security::memory::sanitize_dimension(req.quote_price, 0.0, 1_000_000.0);
     j.pieces = new_pieces;
     j.paintable_mdf = has_paintable;
+    j.room_width_in =
+      security::memory::sanitize_dimension(req.room_width_in, 0.0, 600.0);
+    j.room_depth_in =
+      security::memory::sanitize_dimension(req.room_depth_in, 0.0, 600.0);
+    j.ceiling_height_in =
+      security::memory::sanitize_dimension(req.ceiling_height_in, 0.0, 240.0);
 
     save_store(&mut store);
   }
@@ -2826,6 +2869,9 @@ mod tests {
       status: JobStatus::ReworkRequired,
       pieces: Vec::new(),
       notes: Vec::new(),
+      room_width_in: 0.0,
+      room_depth_in: 0.0,
+      ceiling_height_in: 0.0,
     });
     store.incidents.push(db::IncidentLogEntry {
       id: 11,
