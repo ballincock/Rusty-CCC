@@ -1272,3 +1272,78 @@ pub fn estimate_job_material_cost(
     est_total_cost: (est_total_cost * 100.0).round() / 100.0,
   }
 }
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct HingeBoreSpec {
+  pub cup_count: usize,
+  pub cup_offsets_from_bottom_in: Vec<f64>,
+  pub plate_heights_aff_in: Vec<f64>,
+  pub cup_setback_mm: f64,
+  pub overlay_label: String,
+}
+
+pub fn compute_hinge_plate_heights(
+  door_height_in: f64,
+  door_bottom_aff_in: f64,
+  overlay_type: &str,
+) -> HingeBoreSpec {
+  let edge_offset = if door_height_in >= 24.0 { 4.0 } else { 3.0 };
+  let mut offsets = if door_height_in <= 12.0 {
+    vec![door_height_in / 2.0]
+  } else if door_height_in <= 48.0 {
+    vec![edge_offset, door_height_in - edge_offset]
+  } else if door_height_in <= 72.0 {
+    vec![
+      edge_offset,
+      door_height_in / 2.0,
+      door_height_in - edge_offset,
+    ]
+  } else {
+    let span = door_height_in - 2.0 * edge_offset;
+    vec![
+      edge_offset,
+      edge_offset + span / 3.0,
+      edge_offset + (2.0 * span) / 3.0,
+      door_height_in - edge_offset,
+    ]
+  };
+  offsets.retain(|v| v.is_finite() && *v > 0.0);
+
+  let plate_heights_aff_in = offsets
+    .iter()
+    .map(|o| ((door_bottom_aff_in + o) * 100.0).round() / 100.0)
+    .collect();
+
+  let (cup_setback_mm, overlay_label) =
+    match overlay_type.trim().to_ascii_lowercase().as_str() {
+      "half" | "1/2" => (3.0, "1/2\" Overlay (9mm Crank)".to_string()),
+      "inset" => (5.0, "Inset (18mm Crank)".to_string()),
+      _ => (4.0, "Full Overlay (0mm Straight Arm)".to_string()),
+    };
+
+  HingeBoreSpec {
+    cup_count: offsets.len(),
+    cup_offsets_from_bottom_in: offsets,
+    plate_heights_aff_in,
+    cup_setback_mm,
+    overlay_label,
+  }
+}
+
+#[cfg(test)]
+mod hinge_plate_tests {
+  use super::*;
+
+  #[test]
+  fn computes_standard_euro_hinge_aff_heights() {
+    let upper = compute_hinge_plate_heights(30.0, 54.0, "full");
+    assert_eq!(upper.cup_count, 2);
+    assert_eq!(upper.plate_heights_aff_in, vec![58.0, 80.0]);
+    assert_eq!(upper.cup_setback_mm, 4.0);
+
+    let tall = compute_hinge_plate_heights(80.0, 4.0, "half");
+    assert_eq!(tall.cup_count, 4);
+    assert_eq!(tall.plate_heights_aff_in, vec![8.0, 32.0, 56.0, 80.0]);
+    assert_eq!(tall.cup_setback_mm, 3.0);
+  }
+}
