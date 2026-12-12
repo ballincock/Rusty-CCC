@@ -66,6 +66,22 @@ pub struct PieceInputDto {
   pub lock_grain: bool,
   #[serde(default)]
   pub vertical_grain: bool,
+  #[serde(default)]
+  pub bay_index: i64,
+  #[serde(default)]
+  pub wall_index: i64,
+  #[serde(default)]
+  pub zone: String,
+  #[serde(default)]
+  pub overlay_type: String,
+  #[serde(default)]
+  pub door_profile: String,
+  #[serde(default)]
+  pub hinge_side: String,
+  #[serde(default)]
+  pub interior_type: String,
+  #[serde(default)]
+  pub elevation_aff_in: f64,
 }
 
 fn default_part() -> String {
@@ -89,6 +105,12 @@ pub struct JobUpsertRequest {
   pub quote_price: f64,
   #[serde(default)]
   pub pieces: Vec<PieceInputDto>,
+  #[serde(default)]
+  pub room_width_in: f64,
+  #[serde(default)]
+  pub room_depth_in: f64,
+  #[serde(default)]
+  pub ceiling_height_in: f64,
 }
 
 fn has_illegal_control_chars(s: &str) -> bool {
@@ -151,32 +173,26 @@ impl JobUpsertRequest {
       ));
     }
     for p in &self.pieces {
-      if !p.width.is_finite()
-        || !p.height.is_finite()
-        || !(0.5..=240.0).contains(&p.width)
-        || !(0.5..=240.0).contains(&p.height)
+      if has_illegal_control_chars(&p.zone)
+        || has_illegal_control_chars(&p.overlay_type)
+        || has_illegal_control_chars(&p.door_profile)
+        || has_illegal_control_chars(&p.hinge_side)
+        || has_illegal_control_chars(&p.interior_type)
       {
         return Err(ApiError::bad_request(
-          "INVALID_DIMENSIONS",
-          "Piece width and height must be between 0.5\" and 240.0\".",
+          "INVALID_CHARACTERS",
+          "Millwork fields cannot contain control characters.",
         ));
       }
-      if !(1..=10_000).contains(&p.quantity) {
-        return Err(ApiError::bad_request(
-          "INVALID_QUANTITY",
-          "Piece quantity must be between 1 and 10,000.",
-        ));
-      }
-      if p.color.chars().count() > 64
-        || p.part_type.chars().count() > 64
-        || p.handle_position.chars().count() > 64
-        || has_illegal_control_chars(&p.color)
-        || has_illegal_control_chars(&p.part_type)
-        || has_illegal_control_chars(&p.handle_position)
+      if p.zone.chars().count() > 24
+        || p.overlay_type.chars().count() > 24
+        || p.door_profile.chars().count() > 24
+        || p.hinge_side.chars().count() > 24
+        || p.interior_type.chars().count() > 24
       {
         return Err(ApiError::bad_request(
-          "INVALID_PIECE_METADATA",
-          "Piece color, type, or handle field is invalid or too long.",
+          "FIELD_TOO_LONG",
+          "Millwork field exceeds 24 characters.",
         ));
       }
     }
