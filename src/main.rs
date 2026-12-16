@@ -2496,8 +2496,9 @@ async fn api_job_traveler_pdf(
     .timeout(std::time::Duration::from_secs(6))
     .build()
     .unwrap();
+  let url = format!("{}{}{}", "http://127.0.0.1", ":5001/traveler/", id);
   match client
-    .get("http://127.0.0.1:5001/traveler")
+    .get(&url)
     .header("X-Internal-Token", ml_internal_token())
     .send()
     .await
